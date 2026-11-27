@@ -288,5 +288,5 @@ QT_QPA_PLATFORM=offscreen pytest -v
 ## Contributors & License
 
 - **Author:** Alejandro Gombau García ([GitHub](https://github.com/alexgomb) · [LinkedIn](https://www.linkedin.com/in/alejandro-gombau/)) · Grupo nBio, Instituto de Bioingeniería, Universidad Miguel Hernández (`http://nbio.umh.es`)
-- **Contributors:** [Antigravity](https://github.com/apps/antigravity-for-github)
+- **Contributors:** [Gemini](https://github.com/gemini-code-assist) (`@gemini-code-assist`) & [Antigravity](https://github.com/apps/antigravity-for-github)
 - **License:** [MIT License](LICENSE)
