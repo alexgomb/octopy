@@ -163,9 +163,11 @@ def test_nas_period_filter_persistence_and_longitudinal_widget(qtbot, tmp_path: 
     qtbot.addWidget(win)
     win.show()
 
-    # Default NAS period filter is 30 days
+    # Default NAS period filter is 30 days & streamlined columns maximize animal name width
     assert win.sidebar.active_days_limit() == 30
     assert win.sidebar.spin_custom_days.isHidden()
+    assert win.sidebar.nas_model.COLUMNS == ("Animal / Patient", "Date")
+    assert win.sidebar.tree_nas_series.columnCount() == 4
 
     # Switch to Last 20 days -> persisted to QSettings
     idx_20 = win.sidebar.combo_nas_days.findData(20)

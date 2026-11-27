@@ -68,7 +68,7 @@ from octopy.ui.branding import render_octopy_pixmap, render_umh_nbio_pixmap
 class NASPatientTableModel(QAbstractTableModel):
     """High-performance virtual table model backing the searchable HEYEX animal list."""
 
-    COLUMNS = ("Animal / Patient", "Modified", "Series")
+    COLUMNS = ("Animal / Patient", "Date")
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -112,18 +112,20 @@ class NASPatientTableModel(QAbstractTableModel):
             if col == 0:
                 return rec.patient.display_name
             if col == 1:
-                return rec.modified_date_str or rec.pat_folder
-            if col == 2:
-                return str(rec.sdb_count)
+                return rec.modified_date_str or "—"
         elif role == Qt.ItemDataRole.ToolTipRole:
-            return f"{rec.patient.display_name}\nFolder: {rec.pat_folder}\nModified: {rec.modified_date_str or '—'}"
+            return (
+                f"{rec.patient.display_name}\n"
+                f"Modified: {rec.modified_date_str or '—'}\n"
+                f"Folder: {rec.pat_folder} · Series: {rec.sdb_count}"
+            )
         elif role == Qt.ItemDataRole.UserRole:
             p = rec.patient
             return (
                 f"{p.display_name} {p.first_name} {p.surname} {p.patient_id} "
                 f"{rec.pat_folder} {rec.modified_date_str}"
             ).lower()
-        elif role == Qt.ItemDataRole.TextAlignmentRole and col in (1, 2):
+        elif role == Qt.ItemDataRole.TextAlignmentRole and col == 1:
             return int(Qt.AlignmentFlag.AlignCenter)
         return None
 
@@ -512,19 +514,18 @@ class SidebarWidget(QWidget):
         hdr = self.tbl_nas_patients.horizontalHeader()
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         self.tbl_nas_patients.selectionModel().currentRowChanged.connect(
             self._on_nas_patient_selected
         )
         layout.addWidget(self.tbl_nas_patients, stretch=3)
 
-        # Series List for Selected Animal (with Date column for longitudinal tracking)
-        lbl_ser = QLabel("Exam Series (click to open)")
+        # Series List for Selected Animal (Date-first for clean longitudinal browsing)
+        lbl_ser = QLabel("Exams (click to open)")
         lbl_ser.setObjectName("MutedLabel")
         layout.addWidget(lbl_ser)
 
         self.tree_nas_series = QTreeWidget()
-        self.tree_nas_series.setHeaderLabels(["Series", "Date", "Eye", "Sl", "Status"])
+        self.tree_nas_series.setHeaderLabels(["Date", "Eye", "Sl", "Status"])
         self.tree_nas_series.setRootIsDecorated(False)
         self.tree_nas_series.setAlternatingRowColors(True)
         shdr = self.tree_nas_series.header()
@@ -532,7 +533,6 @@ class SidebarWidget(QWidget):
         shdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         shdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         shdr.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        shdr.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         self.tree_nas_series.itemClicked.connect(self._on_nas_series_clicked)
         layout.addWidget(self.tree_nas_series, stretch=2)
 
@@ -741,26 +741,29 @@ class SidebarWidget(QWidget):
         self.tree_nas_series.clear()
 
         for idx, sm in enumerate(summaries):
-            short_date = sm.acquisition_date.strftime("%Y-%m-%d") if sm.acquisition_date else "—"
+            date_label = (
+                sm.acquisition_date.strftime("%Y-%m-%d %H:%M")
+                if sm.acquisition_date
+                else sm.source_label
+            )
             item = QTreeWidgetItem(
                 [
-                    sm.source_label,
-                    short_date,
+                    date_label,
                     sm.laterality or "—",
                     str(sm.num_slices),
                     sm.status_badge,
                 ]
             )
             item.setData(0, Qt.ItemDataRole.UserRole, idx)
-            item.setToolTip(
-                0, f"{sm.source_label} · {sm.width}×{sm.height} px · {sm.acquisition_date_str or 'No date'}"
-            )
+            tooltip = f"{sm.source_label} · {sm.width}×{sm.height} px · {sm.acquisition_date_str or 'No date'}"
+            for c in range(4):
+                item.setToolTip(c, tooltip)
             if sm.has_contours:
-                item.setForeground(4, QColor("#10B981" if not self._dark_mode else "#34D399"))
+                item.setForeground(3, QColor("#10B981" if not self._dark_mode else "#34D399"))
             elif not sm.has_oct:
-                item.setForeground(4, QColor("#94A3B8"))
+                item.setForeground(3, QColor("#94A3B8"))
             else:
-                item.setForeground(4, QColor("#D97706" if not self._dark_mode else "#FBBF24"))
+                item.setForeground(3, QColor("#D97706" if not self._dark_mode else "#FBBF24"))
             self.tree_nas_series.addTopLevelItem(item)
 
         self.patient_timeline_ready.emit(rec.patient, timeline)
