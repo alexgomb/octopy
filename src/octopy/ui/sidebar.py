@@ -742,7 +742,7 @@ class SidebarWidget(QWidget):
 
         for idx, sm in enumerate(summaries):
             date_label = (
-                sm.acquisition_date.strftime("%Y-%m-%d %H:%M")
+                sm.acquisition_date.strftime("%Y-%m-%d")
                 if sm.acquisition_date
                 else sm.source_label
             )
