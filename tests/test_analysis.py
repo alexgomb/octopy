@@ -1,0 +1,150 @@
+"""Unit tests for the retinal thickness analysis engine (sectors, ROIs, anomaly flags, summaries)."""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+
+from octopy.core.analysis import (
+    analyze_volume,
+    compute_region_stats,
+    compute_sectors,
+    compute_thickness_profile,
+    evaluate_slice_quality,
+)
+from octopy.core.models import (
+    ContourSet,
+    CustomROI,
+    OCTSeriesData,
+    PatientMetadata,
+    QualityThresholds,
+    SeriesSummary,
+)
+
+
+def _make_series(
+    ilm_list: list[np.ndarray | None],
+    bm_list: list[np.ndarray | None],
+    width: int = 512,
+    height: int = 496,
+    scaley_mm: float = 0.004,  # 4.0 um/px for crisp hand-verifiable numbers
+) -> OCTSeriesData:
+    n = len(ilm_list)
+    slices = [np.zeros((height, width), dtype=np.float32) for _ in range(n)]
+    return OCTSeriesData(
+        patient=PatientMetadata(first_name="Control", surname="Mouse_01", pat_folder="00000001.pat"),
+        summary=SeriesSummary(
+            volume_key="1_1_1",
+            laterality="L",
+            num_slices=n,
+            width=width,
+            height=height,
+            scaley_mm=scaley_mm,
+            has_oct=True,
+            has_contours=True,
+        ),
+        slices=slices,
+        pixel_spacing=[0.01, scaley_mm, 0.05],
+        contours=ContourSet(ilm=ilm_list, bm=bm_list, source="heyex"),
+    )
+
+
+def test_thickness_profile_and_inverted_handling() -> None:
+    ilm = np.array([100.0, 100.0, np.nan, 150.0, 100.0], dtype=np.float32)
+    bm = np.array([150.0, 160.0, 160.0, 140.0, 150.0], dtype=np.float32)
+    profile, inv = compute_thickness_profile(ilm, bm, width_px=5, scaley_um_px=4.0)
+
+    assert inv == 1  # index 3 has bm < ilm
+    assert pytest.approx(profile[0]) == 200.0
+    assert pytest.approx(profile[1]) == 240.0
+    assert math.isnan(profile[2])
+    assert math.isnan(profile[3])
+    assert pytest.approx(profile[4]) == 200.0
+
+
+@pytest.mark.parametrize("width", [384, 512, 768, 1536])
+@pytest.mark.parametrize("num_sectors", [2, 3, 5, 7, 10])
+def test_sectors_cover_entire_bscan_without_gaps(width: int, num_sectors: int) -> None:
+    prof = np.linspace(100.0, 200.0, width)
+    sectors = compute_sectors(prof, num_sectors)
+    assert len(sectors) == num_sectors
+    assert sectors[0].x_start_px == 0
+    assert sectors[-1].x_end_px == width
+    for a, b in zip(sectors, sectors[1:]):
+        assert a.x_end_px == b.x_start_px
+    # Monotonically increasing profile -> monotonically increasing sector means
+    means = [s.mean_um for s in sectors]
+    assert means == sorted(means)
+
+
+def test_quality_flagging_catches_all_heyex_failure_modes() -> None:
+    cfg = QualityThresholds(min_valid_pct=50.0, min_median_um=30.0, max_median_um=400.0)
+
+    # Unsegmented
+    empty = compute_region_stats(np.full(100, np.nan), 0, 100)
+    assert evaluate_slice_quality(empty, 0, cfg)[0] == "UNSEGMENTED"
+
+    # Inverted
+    ok_like = compute_region_stats(np.full(100, 200.0), 0, 100)
+    assert evaluate_slice_quality(ok_like, 20, cfg)[0] == "INVERTED"
+
+    # Low coverage (<50% valid)
+    sparse = np.full(100, np.nan)
+    sparse[:30] = 200.0
+    assert evaluate_slice_quality(compute_region_stats(sparse, 0, 100), 0, cfg)[0] == "LOW_COVERAGE"
+
+    # Out of range (e.g. a failed HEYEX contour dropping into noise at ~926 um)
+    huge = np.full(100, 926.0)
+    assert evaluate_slice_quality(compute_region_stats(huge, 0, 100), 0, cfg)[0] == "OUT_OF_RANGE"
+
+    # Normal rodent retina
+    normal = np.full(100, 215.0)
+    assert evaluate_slice_quality(compute_region_stats(normal, 0, 100), 0, cfg)[0] == "OK"
+
+
+def test_analyze_volume_excludes_flagged_and_computes_custom_rois() -> None:
+    w = 500
+    # Slice 0: OK, 200 um (50 px * 4 um)
+    ilm0, bm0 = np.full(w, 100.0), np.full(w, 150.0)
+    # Slice 1: OK, left half 120 um (30 px), right half 240 um (60 px)
+    ilm1 = np.full(w, 100.0)
+    bm1 = np.concatenate([np.full(250, 130.0), np.full(250, 160.0)])
+    # Slice 2: Anomalous HEYEX failure (900 um -> OUT_OF_RANGE)
+    ilm2, bm2 = np.full(w, 50.0), np.full(w, 275.0)
+
+    series = _make_series([ilm0, ilm1, ilm2], [bm0, bm1, bm2], width=w, scaley_mm=0.004)
+    rois = [
+        CustomROI(roi_id="r1", slice_idx=1, name="Laser_Lesion", x_start_px=50, x_end_px=150),
+        CustomROI(roi_id="r2", slice_idx=1, name="Control_Zone", x_start_px=300, x_end_px=400),
+    ]
+
+    # Exclude flagged slices -> volume mean is average of Slice 0 (200) and Slice 1 (180) = 190 um
+    an_excl = analyze_volume(
+        series,
+        num_sectors=2,
+        thresholds=QualityThresholds(exclude_flagged_from_summary=True),
+        custom_rois=rois,
+    )
+    assert an_excl.valid_slices == 2
+    assert an_excl.flagged_slices == 1
+    assert an_excl.included_slices == 2
+    assert pytest.approx(an_excl.mean_um, rel=1e-4) == 190.0
+    assert an_excl.slices[2].quality_flag == "OUT_OF_RANGE"
+    assert an_excl.slices[2].included_in_summary is False
+
+    # Custom ROIs accurately isolate lesion vs healthy retina
+    assert len(an_excl.custom_rois) == 2
+    assert pytest.approx(an_excl.custom_rois[0].stats.mean_um) == 120.0
+    assert pytest.approx(an_excl.custom_rois[1].stats.mean_um) == 240.0
+
+    # Include flagged slices -> volume mean jumps up due to 900 um outlier
+    an_incl = analyze_volume(
+        series,
+        num_sectors=2,
+        thresholds=QualityThresholds(exclude_flagged_from_summary=False),
+        custom_rois=rois,
+    )
+    assert an_incl.included_slices == 3
+    assert an_incl.mean_um > 400.0

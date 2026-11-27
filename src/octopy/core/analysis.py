@@ -1,0 +1,271 @@
+"""Pure NumPy retinal thickness analysis engine (axial µm, N sectors, sliding windows, ROIs, quality flags)."""
+
+from __future__ import annotations
+
+import numpy as np
+
+from octopy.core.models import (
+    CustomROI,
+    OCTSeriesData,
+    QualityThresholds,
+    RegionStats,
+    SliceAnalysis,
+    VolumeAnalysis,
+)
+
+
+def compute_thickness_profile(
+    ilm: np.ndarray | None,
+    bm: np.ndarray | None,
+    width_px: int,
+    scaley_um_px: float,
+) -> tuple[np.ndarray, int]:
+    """Compute axial retinal thickness in µm across [0, width_px).
+
+    Returns:
+        (thickness_um, inverted_count) where `thickness_um` has length `width_px` with
+        NaN for missing or inverted columns, and `inverted_count` counts columns where BM < ILM.
+    """
+    profile = np.full(width_px, np.nan, dtype=np.float64)
+    if ilm is None or bm is None or width_px <= 0 or scaley_um_px <= 0:
+        return profile, 0
+
+    n = min(width_px, len(ilm), len(bm))
+    if n <= 0:
+        return profile, 0
+
+    c0 = np.asarray(ilm[:n], dtype=np.float64)
+    c1 = np.asarray(bm[:n], dtype=np.float64)
+    valid = (~np.isnan(c0)) & (~np.isnan(c1))
+    if not np.any(valid):
+        return profile, 0
+
+    diff_px = c1[valid] - c0[valid]
+    inverted_mask = diff_px < 0.0
+    inverted_count = int(np.sum(inverted_mask))
+
+    # Keep only physically non-negative thicknesses in the measurement profile
+    valid_indices = np.flatnonzero(valid)
+    positive_mask = ~inverted_mask
+    if np.any(positive_mask):
+        profile[valid_indices[positive_mask]] = diff_px[positive_mask] * scaley_um_px
+
+    return profile, inverted_count
+
+
+def compute_region_stats(
+    thickness_um: np.ndarray,
+    x_start_px: int,
+    x_end_px: int,
+    label: str = "Region",
+) -> RegionStats:
+    """Calculate mean, SD, median, min, max, and valid coverage over [x_start_px, x_end_px)."""
+    width = len(thickness_um)
+    if width <= 0:
+        return RegionStats(
+            label=label,
+            x_start_px=0,
+            x_end_px=0,
+            x_start_pct=0.0,
+            x_end_pct=0.0,
+            mean_um=float("nan"),
+            sd_um=float("nan"),
+            median_um=float("nan"),
+            min_um=float("nan"),
+            max_um=float("nan"),
+            valid_cols=0,
+            total_cols=0,
+            valid_pct=0.0,
+        )
+
+    xs = max(0, min(width - 1, int(x_start_px)))
+    xe = max(xs + 1, min(width, int(x_end_px)))
+    sub = thickness_um[xs:xe]
+    total_cols = len(sub)
+    valid_vals = sub[~np.isnan(sub)]
+    valid_cols = len(valid_vals)
+    valid_pct = (100.0 * valid_cols / total_cols) if total_cols > 0 else 0.0
+
+    if valid_cols > 0:
+        mean_um = float(np.mean(valid_vals))
+        sd_um = float(np.std(valid_vals, ddof=0))
+        median_um = float(np.median(valid_vals))
+        min_um = float(np.min(valid_vals))
+        max_um = float(np.max(valid_vals))
+    else:
+        mean_um = sd_um = median_um = min_um = max_um = float("nan")
+
+    return RegionStats(
+        label=label,
+        x_start_px=xs,
+        x_end_px=xe,
+        x_start_pct=round(100.0 * xs / width, 2),
+        x_end_pct=round(100.0 * xe / width, 2),
+        mean_um=mean_um,
+        sd_um=sd_um,
+        median_um=median_um,
+        min_um=min_um,
+        max_um=max_um,
+        valid_cols=valid_cols,
+        total_cols=total_cols,
+        valid_pct=valid_pct,
+    )
+
+
+def compute_sectors(thickness_um: np.ndarray, num_sectors: int) -> list[RegionStats]:
+    """Divide [0, width) evenly into `num_sectors` (2..10) contiguous horizontal sectors."""
+    n_sec = max(1, min(20, int(num_sectors)))
+    width = len(thickness_um)
+    edges = np.linspace(0, width, n_sec + 1)
+    sectors: list[RegionStats] = []
+    for i in range(n_sec):
+        xs = int(round(edges[i]))
+        xe = int(round(edges[i + 1]))
+        if xe <= xs and width > 0:
+            xe = min(width, xs + 1)
+        sectors.append(compute_region_stats(thickness_um, xs, xe, label=f"Sector {i + 1}"))
+    return sectors
+
+
+def evaluate_slice_quality(
+    global_stats: RegionStats,
+    inverted_count: int,
+    thresholds: QualityThresholds,
+) -> tuple[str, str]:
+    """Classify a B-scan's segmentation quality to detect HEYEX failures automatically."""
+    if global_stats.valid_cols == 0 and inverted_count == 0:
+        return "UNSEGMENTED", "No valid ILM/BM contour overlap"
+
+    if global_stats.total_cols > 0 and inverted_count > max(5, int(0.05 * global_stats.total_cols)):
+        return "INVERTED", f"BM lies above ILM in {inverted_count} columns"
+
+    if global_stats.valid_pct < thresholds.min_valid_pct:
+        return (
+            "LOW_COVERAGE",
+            f"Valid coverage {global_stats.valid_pct:.1f}% < {thresholds.min_valid_pct:.0f}%",
+        )
+
+    med = global_stats.median_um
+    if np.isnan(med):
+        return "UNSEGMENTED", "No finite thickness values"
+
+    if med < thresholds.min_median_um or med > thresholds.max_median_um:
+        return (
+            "OUT_OF_RANGE",
+            f"Median {med:.1f} µm outside [{thresholds.min_median_um:.0f}, {thresholds.max_median_um:.0f}] µm",
+        )
+
+    return "OK", "Valid retinal segmentation"
+
+
+def analyze_volume(
+    series: OCTSeriesData,
+    num_sectors: int = 5,
+    thresholds: QualityThresholds | None = None,
+    custom_rois: list[CustomROI] | None = None,
+) -> VolumeAnalysis:
+    """Run complete slice-by-slice, sector, custom-ROI, and volume-level thickness analysis."""
+    cfg = thresholds or QualityThresholds()
+    scaley_um = series.scaley_um
+    slice_results: list[SliceAnalysis] = []
+
+    for s_idx, img in enumerate(series.slices):
+        height, width = img.shape[:2]
+        ilm = series.contours.ilm[s_idx] if s_idx < len(series.contours.ilm) else None
+        bm = series.contours.bm[s_idx] if s_idx < len(series.contours.bm) else None
+
+        profile, inv_count = compute_thickness_profile(ilm, bm, width, scaley_um)
+        global_stats = compute_region_stats(profile, 0, width, label="Full B-Scan")
+        sectors = compute_sectors(profile, num_sectors)
+        qflag, qreason = evaluate_slice_quality(global_stats, inv_count, cfg)
+
+        if qflag == "OK":
+            included = True
+        elif qflag == "UNSEGMENTED":
+            included = False
+        else:
+            included = not cfg.exclude_flagged_from_summary
+
+        slice_results.append(
+            SliceAnalysis(
+                slice_idx=s_idx,
+                width_px=width,
+                height_px=height,
+                thickness_um=profile,
+                global_stats=global_stats,
+                sectors=sectors,
+                quality_flag=qflag,
+                quality_reason=qreason,
+                included_in_summary=included,
+            )
+        )
+
+    # Recompute stats for any user-pinned custom ROIs
+    evaluated_rois: list[CustomROI] = []
+    for roi in custom_rois or []:
+        if 0 <= roi.slice_idx < len(slice_results):
+            prof = slice_results[roi.slice_idx].thickness_um
+            stats = compute_region_stats(prof, roi.x_start_px, roi.x_end_px, label=roi.name)
+            evaluated_rois.append(
+                CustomROI(
+                    roi_id=roi.roi_id,
+                    slice_idx=roi.slice_idx,
+                    name=roi.name,
+                    x_start_px=stats.x_start_px,
+                    x_end_px=stats.x_end_px,
+                    stats=stats,
+                )
+            )
+
+    # Volume-level aggregates across included slices
+    included_slices = [s for s in slice_results if s.included_in_summary and s.global_stats.valid_cols > 0]
+    valid_slices = sum(1 for s in slice_results if s.quality_flag == "OK")
+    flagged_slices = sum(1 for s in slice_results if s.quality_flag != "OK")
+
+    if included_slices:
+        slice_means = np.array([s.global_stats.mean_um for s in included_slices], dtype=np.float64)
+        all_valid_cols = np.concatenate(
+            [s.thickness_um[~np.isnan(s.thickness_um)] for s in included_slices]
+        )
+        vol_mean = float(np.nanmean(slice_means))
+        vol_sd = float(np.nanstd(slice_means, ddof=0))
+        vol_median = float(np.median(all_valid_cols))
+        vol_min = float(np.min(all_valid_cols))
+        vol_max = float(np.max(all_valid_cols))
+    else:
+        vol_mean = vol_sd = vol_median = vol_min = vol_max = float("nan")
+
+    sector_means: list[float] = []
+    sector_sds: list[float] = []
+    for sec_idx in range(num_sectors):
+        vals = [
+            s.sectors[sec_idx].mean_um
+            for s in included_slices
+            if sec_idx < len(s.sectors) and not np.isnan(s.sectors[sec_idx].mean_um)
+        ]
+        if vals:
+            sector_means.append(float(np.mean(vals)))
+            sector_sds.append(float(np.std(vals, ddof=0)))
+        else:
+            sector_means.append(float("nan"))
+            sector_sds.append(float("nan"))
+
+    return VolumeAnalysis(
+        patient=series.patient,
+        summary=series.summary,
+        scaley_um_px=scaley_um,
+        num_sectors=num_sectors,
+        thresholds=cfg,
+        slices=slice_results,
+        custom_rois=evaluated_rois,
+        mean_um=vol_mean,
+        sd_um=vol_sd,
+        median_um=vol_median,
+        min_um=vol_min,
+        max_um=vol_max,
+        valid_slices=valid_slices,
+        flagged_slices=flagged_slices,
+        included_slices=len(included_slices),
+        sector_means_um=sector_means,
+        sector_sds_um=sector_sds,
+    )
