@@ -21,9 +21,9 @@
 **Heidelberg Spectralis OCT & HEYEX NAS retinal thickness analyzer and batch exporter — built for cross-platform preclinical and clinical vision-science workflows.**
 
 <p>
-  <a href="https://github.com/alexgomb/octopy/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/alexgomb/octopy/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Status" /></a>
-  <a href="https://github.com/alexgomb/octopy/actions/workflows/release-windows.yml"><img src="https://img.shields.io/github/actions/workflow/status/alexgomb/octopy/release-windows.yml?style=for-the-badge&logo=windows&logoColor=white&label=Windows%20.exe" alt="Windows Build" /></a>
-  <a href="https://github.com/alexgomb/octopy/releases/latest"><img src="https://img.shields.io/github/v/release/alexgomb/octopy?style=for-the-badge&color=0F766E&label=Release" alt="Latest Release" /></a>
+  <a href="https://github.com/alexgomb/octopy/releases"><img src="https://img.shields.io/badge/Version-v2.1.0-0F766E?style=for-the-badge" alt="Version v2.1.0" /></a>
+  <a href="https://github.com/alexgomb/octopy/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-Linux%20%7C%20Windows%20%7C%20macOS-2563EB?style=for-the-badge&logo=githubactions&logoColor=white" alt="CI Workflows" /></a>
+  <a href="https://github.com/alexgomb/octopy/actions/workflows/release-windows.yml"><img src="https://img.shields.io/badge/Windows-.exe%20Build-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows Executables" /></a>
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/HEYEX%20NAS-Read--Only%20Safe-166534?style=for-the-badge" alt="HEYEX NAS Read-Only Safe" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=for-the-badge&logo=open-source-initiative&logoColor=white" alt="MIT License" /></a>
@@ -143,17 +143,11 @@ flowchart TB
 
 ---
 
-## Screenshots
+## Screenshot
 
-> *Note: All animal identifiers, IDs, folder paths, and acquisition dates shown below are anonymized demonstration values.*
+> *Note: All animal identifiers, IDs, folder paths, and acquisition dates shown below are anonymized demonstration values. A full **Dark Mode** theme (with adaptive vector SVGs) is also included and can be toggled live via `T` or the toolbar.*
 
-### Light Mode — Healthy Control Mouse Volume (`25` Slices, `5` Sectors, Sliding Window & Fundus SLO)
-
-![OCToPy Light Mode Screenshot](docs/screenshot_light.png)
-
-### Dark Mode — Preclinical *rd10* Retinal Thinning (`1536×496`, Synced Profile & Custom Named ROIs)
-
-![OCToPy Dark Mode Screenshot](docs/screenshot_dark.png)
+![OCToPy v2.1 Interactive Analysis — Period-Filtered NAS Browser, Longitudinal Progression Chart, Dual-Slider Retinal Thickness Viewer & Fundus SLO](docs/screenshot_light.png)
 
 ---
 
