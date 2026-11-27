@@ -1,40 +1,59 @@
+"""Local PyInstaller build helper for OCToPy (--onefile, --onedir ZIP, or both)."""
+
+from __future__ import annotations
+
+import argparse
+import platform
+import shutil
 import subprocess
 import sys
-import os
+from pathlib import Path
 
-def build_executable():
-    print("Iniciando compilación con PyInstaller...")
-    
-    # Check if pyinstaller is installed
+ROOT = Path(__file__).resolve().parent
+
+
+def _run_pyinstaller(spec_path: Path) -> None:
+    cmd = [sys.executable, "-m", "PyInstaller", "--clean", "--noconfirm", str(spec_path)]
+    print(f"Running: {' '.join(cmd)}")
+    subprocess.check_call(cmd, cwd=str(ROOT))
+
+
+def build(mode: str = "both") -> None:
     try:
-        import PyInstaller
+        import PyInstaller  # noqa: F401
     except ImportError:
-        print("PyInstaller no está instalado. Instalándolo ahora...")
-        subprocess.check_call([sys.executable, "-m", "pip", "install", "pyinstaller"])
-    
-    # Build command
-    # --noconfirm: Overwrite existing build
-    # --onefile: Create a single executable
-    # --noconsole: Hide the console window on Windows/macOS (GUI only)
-    # --name: Name of the executable
-    command = [
-        "pyinstaller",
-        "--noconfirm",
-        "--onefile",
-        "--windowed", # Equivalent to --noconsole
-        "--name", "E2E_Extractor",
-        "app.py"
-    ]
-    
-    try:
-        subprocess.check_call(command)
-        print("\n¡Compilación exitosa!")
-        print(f"El ejecutable se encuentra en la carpeta 'dist'.")
-    except subprocess.CalledProcessError as e:
-        print(f"\nError durante la compilación: {e}")
+        print("PyInstaller is not installed. Run: pip install pyinstaller", file=sys.stderr)
         sys.exit(1)
 
+    if mode in ("onefile", "both"):
+        print("\n=== Building single-file executable (--onefile) ===")
+        _run_pyinstaller(ROOT / "packaging" / "octopy_onefile.spec")
+
+    if mode in ("onedir", "both"):
+        print("\n=== Building portable directory bundle (--onedir) ===")
+        _run_pyinstaller(ROOT / "packaging" / "octopy_onedir.spec")
+        portable_dir = ROOT / "dist" / "OCToPy-portable"
+        if portable_dir.is_dir():
+            os_tag = {"Windows": "Windows", "Darwin": "macOS"}.get(platform.system(), "Linux")
+            archive_base = ROOT / "dist" / f"OCToPy-{os_tag}-portable"
+            zip_path = shutil.make_archive(str(archive_base), "zip", root_dir=portable_dir.parent, base_dir=portable_dir.name)
+            print(f"Created portable archive: {zip_path}")
+
+    print("\nBuild completed! Artifacts are located in dist/.")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Build OCToPy standalone executables with PyInstaller.")
+    parser.add_argument(
+        "--mode",
+        choices=("onefile", "onedir", "both"),
+        default="both",
+        help="Build single-file executable, portable directory ZIP, or both (default: both).",
+    )
+    args = parser.parse_args()
+    build(args.mode)
+    return 0
+
+
 if __name__ == "__main__":
-    # Ensure we run in the directory of the script
-    os.chdir(os.path.dirname(os.path.abspath(__file__)))
-    build_executable()
+    raise SystemExit(main())

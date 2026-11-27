@@ -21,9 +21,10 @@
 **Heidelberg Spectralis OCT & HEYEX NAS retinal thickness analyzer and batch exporter — built for cross-platform preclinical and clinical vision-science workflows.**
 
 <p>
+  <a href="https://github.com/alexgomb/octopy/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/alexgomb/octopy/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Status" /></a>
+  <a href="https://github.com/alexgomb/octopy/actions/workflows/release-windows.yml"><img src="https://img.shields.io/github/actions/workflow/status/alexgomb/octopy/release-windows.yml?style=for-the-badge&logo=windows&logoColor=white&label=Windows%20.exe" alt="Windows Build" /></a>
+  <a href="https://github.com/alexgomb/octopy/releases/latest"><img src="https://img.shields.io/github/v/release/alexgomb/octopy?style=for-the-badge&color=0F766E&label=Release" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
-  <img src="https://img.shields.io/badge/Platform-Linux%20%7C%20Windows%2010%2F11%20%7C%20macOS-0F4C81?style=for-the-badge" alt="Cross-Platform" />
-  <img src="https://img.shields.io/badge/PySide6-Qt%206-41CD52?style=for-the-badge&logo=qt&logoColor=white" alt="PySide6 Qt 6" />
   <img src="https://img.shields.io/badge/HEYEX%20NAS-Read--Only%20Safe-166534?style=for-the-badge" alt="HEYEX NAS Read-Only Safe" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=for-the-badge&logo=open-source-initiative&logoColor=white" alt="MIT License" /></a>
 </p>
@@ -147,6 +148,23 @@ flowchart TB
 ### Dark Mode — Preclinical *rd10* Retinal Thinning (`1536×496`, Synced Profile & Custom Named ROIs)
 
 ![OCToPy Dark Mode Screenshot](docs/screenshot_dark.png)
+
+---
+
+## Windows Executables (No Python Required)
+
+Prebuilt Windows 10/11 executables are generated automatically via **GitHub Actions** (`Build Windows Executables`) and published on **[GitHub Releases](https://github.com/alexgomb/octopy/releases)** (and as workflow artifacts on every manual build):
+
+- **`OCToPy.exe` (`--onefile`):** Single portable executable — easiest to share; unpacks in a few seconds on launch.
+- **`OCToPy-Windows-portable.zip` (`--onedir`):** Unzip once and launch `OCToPy.exe` inside — faster startup (~1 s) and fewer antivirus false positives.
+
+> *First launch on Windows:* Because the executable is not signed with a commercial certificate, Windows SmartScreen may display *"Windows protected your PC"*. Click **More info → Run anyway** to launch.
+
+To compile locally on Windows/Linux/macOS using PyInstaller:
+```bash
+pip install -e ".[dev]"
+python build_script.py --mode both   # or --mode onefile / --mode onedir
+```
 
 ---
 
