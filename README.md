@@ -41,7 +41,7 @@ In addition to extracting anatomically scaled B-scans and SLO fundus images from
 ### Key Features
 
 - **Strictly Read-Only HEYEX NAS Browser (`patients/*.pat`):**
-  - Indexes hundreds or thousands of `*.pat` folders in the background by reading `.pdb` metadata in binary read-only mode (`"rb"`), storing an incremental **local SQLite cache** strictly on the user's computer (`%LOCALAPPDATA%\OCToPy` on Windows, `~/Library/Application Support/OCToPy` on macOS, `~/.local/share/OCToPy` on Linux)—**never writing or locking files on the NAS**.
+  - Indexes hundreds or thousands of `*.pat` folders in the background by reading `.pdb` metadata in binary read-only mode (`"rb"`), storing an incremental **local SQLite cache** strictly inside the local user app-data directory—**never writing or locking files on the NAS**.
   - Lazily inspects `.edb` and `.sdb` headers when an animal is selected, automatically ignores duplicate backup copies (e.g., `00000011 (1).edb`), tags series as `Segmented`, `Unsegmented`, or `Fundus only`, and joins `.edb` contours (`contour0` = ILM, `contour1` = BM/RPE), axial scale (`scaley`), and eye laterality (`L`/`R`) with `.sdb` B-scan images.
 - **Standalone `.e2e` Multi-Volume Support:** Open individual `.e2e` / `.E2E` files or entire folders, supporting multi-volume exams across mixed horizontal resolutions (`384`, `512`, `768`, `1536 px`) while preserving exact `496 px` axial resolution (`~3.872 µm/px`).
 - **Dual-Slider Interactive Thickness Viewer (`PyQtGraph`):**
@@ -191,7 +191,7 @@ python app.py Test_file.e2e
 
 ### 3. Connecting to a HEYEX NAS `patients/` Folder (Read-Only)
 
-1. Ensure your HEYEX NAS share is mounted locally (e.g., `Y:\oct\Animales\patients` on Windows, `/Volumes/...` on macOS, or `/mnt/...` on Linux).
+1. Ensure your HEYEX NAS `patients` directory is mounted locally on your system (Windows, macOS, or Linux; mounting read-only at the OS level is recommended when available).
 2. Click **Connect NAS...** (`Ctrl+Shift+O`) in the left sidebar and select the `patients` folder.
 3. OCToPy indexes `*.pat/*.pdb` in the background (caching animal names locally so subsequent sessions open almost instantly).
 4. Search by animal name, ID, or `*.pat` folder, select an animal to list its `.sdb` series (`Segmented` / `Unsegmented` / `Fundus only`), and click any OCT series to open it interactively.
@@ -251,7 +251,7 @@ QT_QPA_PLATFORM=offscreen pytest -v
 ### [2.0.0] — 2026-11-27
 
 #### Added
-- **PySide6 + PyQtGraph Desktop Workstation (`src/octopy/`):** Complete modular migration with cross-platform Linux, Windows 10/11, and macOS support, adaptive **Light / Dark** themes (`QSettings` persistence), and pure-vector SVG **OCToPy** & **UMH · nBio** institutional branding (sidebar, window icon, README, and `ERG_csv_reader`-style About dialog).
+- **PySide6 + PyQtGraph Desktop Workstation (`src/octopy/`):** Complete modular migration with cross-platform Linux, Windows 10/11, and macOS support, adaptive **Light / Dark** themes (`QSettings` persistence), and pure-vector SVG **OCToPy** & **UMH · nBio** institutional branding (sidebar, window icon, README, and institutional About dialog).
 - **Strictly Read-Only HEYEX NAS Browser (`patients/*.pat`):** Background `.pat`/`.pdb` scanner with local SQLite metadata cache, virtualized searchable animal table, canonical filename filtering (ignoring duplicate backup copies like `*(1).edb`), lazy `.edb`/`.sdb` series inspection, and automatic joining of Heidelberg contours (`contour0`/`contour1`), `scaley`, and eye laterality (`L`/`R`).
 - **Dual-Slider Retinal Thickness Analyzer:** Volume slice slider + interactive draggable horizontal sliding window (`LinearRegionItem`), configurable `N` sectors (`2–10`), editable named Custom ROIs, pixel-aligned X-linked thickness profile plot, side Fundus (SLO) preview, and automatic anomaly/quality flagging (`OK`, `UNSEGMENTED`, `LOW_COVERAGE`, `OUT_OF_RANGE`, `INVERTED`).
 - **Clean CSV & Multi-Sheet Excel (`.xlsx`) Exporters:** Rectangular UTF-8-BOM CSV files (`_summary.csv`, `_slices_sectors.csv`, `_custom_rois.csv`), formatted 3-sheet `.xlsx` workbooks (`openpyxl`), annotated PNG capture, and upgraded Batch Processing tab supporting both `.e2e` folders and read-only HEYEX `patients/` directories.

@@ -1,4 +1,4 @@
-"""Settings and About dialogs modeled after nBio ERG-Trace."""
+"""Settings and About dialogs for OCToPy."""
 
 from __future__ import annotations
 
@@ -172,7 +172,7 @@ class SettingsDialog(QDialog):
 
 
 class AboutDialog(QDialog):
-    """About dialog styled after nBio ERG-Trace with SVG OCToPy logo, UMH · nBio banner, and social pills."""
+    """About dialog with SVG OCToPy logo, UMH · nBio banner, institutional affiliation, and social links."""
 
     def __init__(self, theme: str = "light", parent=None) -> None:
         super().__init__(parent)
