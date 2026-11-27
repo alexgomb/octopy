@@ -1,124 +1,273 @@
-# OCToPy - Heidelberg E2E OCT Extractor
+<div align="center">
 
-A desktop GUI application built in Python to easily read, visualize, and export Optical Coherence Tomography (OCT) volumes and fundus images from Heidelberg Engineering's proprietary `.e2e` files. 
+<a href="http://nbio.umh.es">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="src/octopy/assets/umh_nbio_dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="src/octopy/assets/umh_nbio_light.svg" />
+    <img src="src/octopy/assets/umh_nbio_light.svg" alt="Universidad Miguel Hernández — Grupo nBio" width="380" />
+  </picture>
+</a>
 
-This tool is designed for researchers, clinicians, and users without programming knowledge who need a reliable and user-friendly way to convert proprietary clinical data into standard image formats.
+<br />
 
-## Purpose
-The application leverages the `oct-converter` library to parse `.e2e` files. It bridges the gap between raw clinical data and downstream analysis by providing an intuitive graphical interface to browse scans and batch-export them without writing a single line of code.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="src/octopy/assets/octopy_logo_dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="src/octopy/assets/octopy_logo_light.svg" />
+  <img src="src/octopy/assets/octopy_logo_light.svg" alt="OCToPy Emblem" width="84" height="84" />
+</picture>
 
-## Features
-* **Single File Mode**: Open an `.e2e` file, view metadata, preview the central B-Scan with correct anatomical proportions, and export it.
-* **Batch Processing Mode**: Select an input directory containing multiple `.e2e` files and a destination folder. The app will process everything unattended in the background, showing a progress bar and a detailed log.
-* **Multiple Export Formats**: 
-  * `PNG` (Individual slices)
-  * `TIFF` (Multi-page stacked volume)
-* **Anatomical Scale Preservation**: Unlike raw data arrays, this tool automatically recalculates and stretches the images using the device's metadata (`pixel_spacing`) so the exported images maintain their true physical aspect ratios.
-* **Automatic Scale Bar**: A scale bar (1mm, 500um, 200um, or 100um) is automatically drawn at the bottom-left corner of all exported OCT B-Scans and Fundus (sweep) images to allow accurate measurements in external software.
-* **Responsive UI**: Built with `CustomTkinter` and multi-threading, ensuring the interface never freezes during heavy I/O operations.
+# OCToPy
 
-## Libraries and Tech Stack
-* **UI**: [CustomTkinter](https://github.com/TomSchimansky/CustomTkinter)
-* **OCT Engine**: [oct-converter](https://github.com/marksgraham/OCT-Converter)
-* **Image Processing**: `numpy`, `Pillow`, `opencv-python`
-* **Deployment**: `pyinstaller`
+**Heidelberg Spectralis OCT & HEYEX NAS retinal thickness analyzer and batch exporter — built for cross-platform preclinical and clinical vision-science workflows.**
 
-## Installation Guide
+<p>
+  <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
+  <img src="https://img.shields.io/badge/Platform-Linux%20%7C%20Windows%2010%2F11%20%7C%20macOS-0F4C81?style=for-the-badge" alt="Cross-Platform" />
+  <img src="https://img.shields.io/badge/PySide6-Qt%206-41CD52?style=for-the-badge&logo=qt&logoColor=white" alt="PySide6 Qt 6" />
+  <img src="https://img.shields.io/badge/HEYEX%20NAS-Read--Only%20Safe-166534?style=for-the-badge" alt="HEYEX NAS Read-Only Safe" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=for-the-badge&logo=open-source-initiative&logoColor=white" alt="MIT License" /></a>
+</p>
 
-### Prerequisites
-Python 3.8 or higher is required. 
+</div>
 
-### Installation on Windows
-1. Clone or download this repository to your local machine.
-2. Open a terminal (Command Prompt or PowerShell) and navigate to the project folder:
-   ```cmd
-   cd path\to\e2e_exporter
-   ```
-3. Create a virtual environment:
-   ```cmd
-   python -m venv venv
-   ```
-4. Activate the virtual environment:
-   ```cmd
-   venv\Scripts\activate
-   ```
-5. Install the required dependencies:
-   ```cmd
-   pip install -r requirements.txt
-   ```
-6. Run the application:
-   ```cmd
-   python app.py
-   ```
+---
 
-### Installation on Linux (Ubuntu/Debian)
-1. Ensure the Python `tkinter` package is installed on your system:
-   ```bash
-   sudo apt-get update
-   sudo apt-get install python3-tk python3-venv
-   ```
-2. Clone or download this repository to your local machine.
-3. Open a terminal and navigate to the project folder:
-   ```bash
-   cd path/to/e2e_exporter
-   ```
-4. Create a virtual environment:
-   ```bash
-   python3 -m venv venv
-   ```
-5. Activate the virtual environment:
-   ```bash
-   source venv/bin/activate
-   ```
-6. Install the required dependencies:
-   ```bash
-   pip install -r requirements.txt
-   ```
-7. Run the application:
-   ```bash
-   python app.py
-   ```
+## Overview
 
-## Dockerization (Reproducibility)
-If you prefer not to install Python or manage local dependencies, you can run the application inside an isolated Docker container. This guarantees a 100% reproducible environment.
+**OCToPy** is a local Python desktop workstation (`PySide6` + `PyQtGraph`) designed for vision-science laboratories acquiring retinal Optical Coherence Tomography (OCT) scans with **Heidelberg Spectralis** systems (rodent preclinical models such as *rd10*, laser-induced CNV, and clinical human exams).
 
-### 1. Build the Docker Image
-Open a terminal in the project folder and build the image:
+In addition to extracting anatomically scaled B-scans and SLO fundus images from standalone **`.e2e`** exports, OCToPy connects **strictly read-only** to a live **HEYEX NAS `patients/` database** (`*.pat` folders containing `.pdb`, `.edb`, and `.sdb` files), joins Heidelberg retinal layer segmentations (`ILM` / `BM-RPE`) with raw B-scans on the fly, and provides dual-slider regional thickness quantification with clean CSV and formatted Excel (`.xlsx`) export.
+
+### Key Features
+
+- **Strictly Read-Only HEYEX NAS Browser (`patients/*.pat`):**
+  - Indexes hundreds or thousands of `*.pat` folders in the background by reading `.pdb` metadata in binary read-only mode (`"rb"`), storing an incremental **local SQLite cache** strictly inside the local user app-data directory—**never writing or locking files on the NAS**.
+  - Lazily inspects `.edb` and `.sdb` headers when an animal is selected, automatically ignores duplicate backup copies (e.g., `00000011 (1).edb`), tags series as `Segmented`, `Unsegmented`, or `Fundus only`, and joins `.edb` contours (`contour0` = ILM, `contour1` = BM/RPE), axial scale (`scaley`), and eye laterality (`L`/`R`) with `.sdb` B-scan images.
+- **Standalone `.e2e` Multi-Volume Support:** Open individual `.e2e` / `.E2E` files or entire folders, supporting multi-volume exams across mixed horizontal resolutions (`384`, `512`, `768`, `1536 px`) while preserving exact `496 px` axial resolution (`~3.872 µm/px`).
+- **Dual-Slider Interactive Thickness Viewer (`PyQtGraph`):**
+  - **Volume Slice Slider (`0..N-1`):** Step through every B-scan (slider, `◀`/`▶`, arrow keys, or mouse wheel) with `ILM` (emerald) and `BM/RPE` (coral) contour overlays, optional anatomical aspect ratio, and side-by-side **Fundus (SLO)** preview.
+  - **Configurable `N` Horizontal Sectors (`2–10`):** Divides each B-scan evenly across X with translucent sector overlays, live mean labels, and full per-sector statistics (`Mean`, `SD`, `Median`, `Min–Max`, `Valid %`).
+  - **Horizontal Sliding Window & Named Custom ROIs:** Drag the interactive region directly on the B-scan or scrub the horizontal `Window X` slider to measure any sub-region in real time, then press **`R`** (*Pin ROI*) to save multiple named custom regions per slice (e.g., *Lesion* vs. *Control*) and jump back to any ROI with a click.
+  - **X-Linked Thickness Profile Plot:** Pixel-for-pixel horizontally locked thickness curve (`µm` vs. `px`) directly beneath the B-scan showing the full slice profile, mean reference line, sectors, and sliding window.
+- **Automatic Segmentation Quality & Anomaly Flagging:** Flags slices where automatic HEYEX segmentation fails on thin/noisy rodent retinas (`UNSEGMENTED`, `LOW_COVERAGE`, `OUT_OF_RANGE`, `INVERTED`) with configurable physiological thresholds (`Settings`) and one-click exclusion from volume averages.
+- **Clean Tabular CSV, Multi-Sheet Excel (`.xlsx`), Image & Batch Export:**
+  - Exports rectangular UTF-8-BOM CSV files (`_summary.csv`, `_slices_sectors.csv`, and `_custom_rois.csv`) or a single formatted 3-sheet Excel workbook (`Volume_Summary`, `Slices_and_Sectors`, `Custom_ROIs`) containing full animal/patient metadata.
+  - Preserves calibrated **PNG** slices, **multi-page TIFF** stacks, **Fundus PNG**, and **Annotated B-Scan + Profile PNG** export, plus a dedicated **Batch Processing** tab supporting both `.e2e` folders and read-only HEYEX `patients/` directories.
+- **Light & Dark Themes:** Live theme switcher (`T`) with adaptive vector SVGs (OCToPy emblem & UMH · nBio institutional banner) and automatic `QSettings` persistence.
+
+---
+
+## Technology Stack
+
+<p>
+  <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
+  <img src="https://img.shields.io/badge/PySide6-Qt%206-41CD52?style=for-the-badge&logo=qt&logoColor=white" alt="PySide6 Qt 6" />
+  <img src="https://img.shields.io/badge/PyQtGraph-Interactive%20OCT%20Canvas-0C4A6E?style=for-the-badge&logo=python&logoColor=white" alt="PyQtGraph" />
+  <img src="https://img.shields.io/badge/oct--converter-Heidelberg%20E2E%2FSDB-1E3A5F?style=for-the-badge" alt="oct-converter" />
+  <img src="https://img.shields.io/badge/NumPy-Thickness%20Engine-013243?style=for-the-badge&logo=numpy&logoColor=white" alt="NumPy" />
+  <img src="https://img.shields.io/badge/OpenCV%20Headless-Scaling%20%26%20Overlays-5C3EE8?style=for-the-badge&logo=opencv&logoColor=white" alt="OpenCV Headless" />
+  <img src="https://img.shields.io/badge/OpenPyXL-Multi--Sheet%20.xlsx-1D6F42?style=for-the-badge" alt="OpenPyXL" />
+  <img src="https://img.shields.io/badge/SQLite-Local%20NAS%20Cache-003B57?style=for-the-badge&logo=sqlite&logoColor=white" alt="SQLite" />
+  <img src="https://img.shields.io/badge/pytest-35%20Tests-0A9EDC?style=for-the-badge&logo=pytest&logoColor=white" alt="pytest" />
+  <img src="https://img.shields.io/badge/Ruff-Linter-D7FF64?style=for-the-badge&logo=ruff&logoColor=1E293B" alt="Ruff" />
+</p>
+
+---
+
+## Architecture
+
+OCToPy cleanly separates read-only binary parsing, NumPy quantitative analysis, tabular/image exporters, and the `PySide6` + `PyQtGraph` desktop interface inside `src/octopy/`. Contours are stored in a decoupled `ContourSet` model so future manual contour editing or ML segmentation backends plug in without changing the viewer or export pipeline.
+
+```mermaid
+flowchart TB
+    subgraph INPUT["Strictly Read-Only Sources"]
+        NAS["HEYEX NAS Folder (patients/*.pat: .pdb + .edb + .sdb)"]
+        E2E["Standalone .e2e Files & Folders"]
+    end
+
+    subgraph CORE["Core Engine — src/octopy/core/ (Pure Python & NumPy)"]
+        direction TB
+        HB["heyex_binary.py — Canonical .pdb/.edb/.sdb Parser (Single-Read SMB Safe)"]
+        NI["nas_index.py — Progressive Scanner + Local SQLite Cache (Zero NAS Writes)"]
+        ER["e2e_reader.py — Multi-Volume .e2e Loader (oct-converter)"]
+        AN["analysis.py — Axial Thickness (µm), N Sectors, Sliding Window, ROIs & Quality Flags"]
+        EX["exporters.py — UTF-8 CSVs, 3-Sheet .xlsx, PNG/TIFF/Fundus & Batch Runner"]
+        HB --> NI
+        NI --> AN
+        ER --> AN
+        AN --> EX
+    end
+
+    subgraph UI["Desktop Workstation — src/octopy/ui/ (PySide6 + PyQtGraph)"]
+        direction TB
+        SB["sidebar.py — Virtualized Searchable NAS Table, .e2e List, Controls & Metadata"]
+        VW["viewer.py — B-Scan ImageItem, ILM/BM Curves, Sectors, LinearRegionItem & X-Linked Profile"]
+        MP["metrics_panel.py — KPI Cards, Sectors Table, Editable Custom ROIs & Export Bar"]
+        BT["batch_tab.py — Multi-Format Batch Processor with Read-Only Output Safety Guard"]
+        MW["main_window.py + themes.py — Light/Dark QSS, Vector SVGs, QSettings & Shortcuts"]
+        SB --> MW
+        VW --> MW
+        MP --> MW
+        BT --> MW
+    end
+
+    NAS -->|"Binary Read-Only ('rb')"| HB
+    E2E -->|"Binary Read-Only ('rb')"| ER
+    CORE <--> UI
+
+    classDef src fill:#1E3A8A,stroke:#1D4ED8,color:#FFFFFF
+    classDef core fill:#0F4C81,stroke:#38BDF8,color:#F8FAFC
+    classDef ui fill:#065F46,stroke:#34D399,color:#ECFDF5
+
+    class NAS,E2E src
+    class HB,NI,ER,AN,EX core
+    class SB,VW,MP,BT,MW ui
+```
+
+| Layer | Module(s) | Responsibility |
+| --- | --- | --- |
+| **Domain Models** | `src/octopy/core/models.py` | Typed dataclasses (`PatientMetadata`, `SeriesSummary`, `ContourSet`, `OCTSeriesData`, `CustomROI`, `VolumeAnalysis`) |
+| **HEYEX NAS Engine** | `heyex_binary.py`, `nas_index.py` | Read-only `.pdb`/`.edb`/`.sdb` binary parser, canonical regex filter, local SQLite cache & lazy series join |
+| **E2E Reader** | `src/octopy/core/e2e_reader.py` | Multi-volume `.e2e` loader with embedded contours, fundus images, and scan positions |
+| **Thickness Engine** | `src/octopy/core/analysis.py` | Axial thickness (`µm`), `N` horizontal sectors, sliding-window stats, custom ROIs, anomaly flagging |
+| **Exporters & Batch** | `src/octopy/core/exporters.py` | Rectangular UTF-8-BOM CSVs, 3-sheet formatted `.xlsx`, PNG/TIFF/Fundus images, batch processor |
+| **Desktop UI** | `src/octopy/ui/*.py` | `PySide6` + `PyQtGraph` interactive workstation, Light/Dark QSS, 2× HiDPI vector SVG branding |
+| **Automated Tests** | `tests/test_*.py` | `ruff` + `pytest` + `pytest-qt` (**35 automated unit, read-only safety & headless UI tests**) |
+
+---
+
+## Screenshots
+
+> *Note: All animal identifiers, IDs, folder paths, and acquisition dates shown below are anonymized demonstration values.*
+
+### Light Mode — Healthy Control Mouse Volume (`25` Slices, `5` Sectors, Sliding Window & Fundus SLO)
+
+![OCToPy Light Mode Screenshot](docs/screenshot_light.png)
+
+### Dark Mode — Preclinical *rd10* Retinal Thinning (`1536×496`, Synced Profile & Custom Named ROIs)
+
+![OCToPy Dark Mode Screenshot](docs/screenshot_dark.png)
+
+---
+
+## Installation & Usage (Local Python)
+
+Requires **Python 3.10+** on **Linux**, **Windows 10/11**, or **macOS**.
+
+### 1. Clone and Create a Virtual Environment
+
+**Linux / macOS:**
 ```bash
-docker build -t e2e-extractor .
+git clone https://github.com/alexgomb/octopy.git
+cd octopy
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e .
 ```
 
-### 2. Run the Container
-Running a GUI application from Docker requires passing the display environment and mounting a volume so the app can read your `.e2e` files and save the exports to your host machine.
+**Windows 10/11 (PowerShell):**
+```powershell
+git clone https://github.com/alexgomb/octopy.git
+cd octopy
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -e .
+```
 
-**On Linux:**
-You need to allow local connections to the X server, then run the container mapping your current directory to `/workspace` inside the container:
+*(Alternatively, install dependencies directly via `pip install -r requirements.txt`.)*
+
+### 2. Run OCToPy
+
 ```bash
-xhost +local:docker
-docker run -it --rm \
-    --env="DISPLAY" \
-    --volume="/tmp/.X11-unix:/tmp/.X11-unix:rw" \
-    --volume="$(pwd):/workspace" \
-    e2e-extractor
-```
-*(When the app opens, navigate to `/workspace` in the file explorer to access your host files).*
+# Installed entry point
+octopy
 
-**On Windows:**
-You will need an X11 server for Windows (such as [VcXsrv](https://sourceforge.net/projects/vcxsrv/)). 
-1. Start VcXsrv (XLaunch) with "Multiple windows" and check "Disable access control".
-2. Run the container:
-```cmd
-docker run -it --rm ^
-    --env="DISPLAY=host.docker.internal:0.0" ^
-    --volume="%cd%:/workspace" ^
-    e2e-extractor
+# Or directly via Python
+python app.py
+
+# Optionally pass an .e2e file or HEYEX patients/ directory on startup
+python app.py Test_file.e2e
 ```
 
-## Building a Standalone Executable
-If you want to share the application with users who do not have Python installed, you can compile it into a single executable file.
+### 3. Connecting to a HEYEX NAS `patients/` Folder (Read-Only)
 
-With your virtual environment activated, run the included build script:
+1. Ensure your HEYEX NAS `patients` directory is mounted locally on your system (Windows, macOS, or Linux; mounting read-only at the OS level is recommended when available).
+2. Click **Connect NAS...** (`Ctrl+Shift+O`) in the left sidebar and select the `patients` folder.
+3. OCToPy indexes `*.pat/*.pdb` in the background (caching animal names locally so subsequent sessions open almost instantly).
+4. Search by animal name, ID, or `*.pat` folder, select an animal to list its `.sdb` series (`Segmented` / `Unsegmented` / `Fundus only`), and click any OCT series to open it interactively.
+
+> **Read-Only NAS Guarantee:** OCToPy exclusively opens HEYEX database files with `open(..., "rb")`, closes handles immediately, stores its SQLite index cache strictly on the local PC, and blocks batch export if the destination overlaps the source folder.
+
+---
+
+## Exported Measurements Reference
+
+Exporting measurements from the Interactive Analysis workspace or Batch tab produces clean, analysis-ready tables suitable for **R**, **Python (`pandas`)**, and **Excel**:
+
+| Output File / Excel Sheet | Granularity | Key Columns Included |
+| --- | --- | --- |
+| `*_summary.csv` / `Volume_Summary` | 1 row per OCT volume | Animal/patient metadata (`patient_name`, `patient_id`, `pat_folder`, `sex`, `dob`), exam metadata (`volume_id`, `laterality`, `acquisition_date`, `scaley_um_px`), `valid_slices`, `flagged_slices`, `volume_mean_um`, `volume_sd_um`, `volume_median_um`, `volume_min_um`, `volume_max_um`, and `sector_1_mean_um .. sector_N_mean_um` |
+| `*_slices_sectors.csv` / `Slices_and_Sectors` | 1 row per B-scan slice | Metadata identifiers + `slice_idx`, slice global stats (`mean_um`, `sd_um`, `median_um`, `min_um`, `max_um`, `valid_cols`, `valid_pct`), `quality_flag`, `quality_reason`, `included_in_summary`, and per-sector `sector_k_mean_um`, `sector_k_sd_um`, `sector_k_median_um` |
+| `*_custom_rois.csv` / `Custom_ROIs` | 1 row per pinned custom ROI | Metadata identifiers + `slice_idx`, `roi_name`, `x_start_px`, `x_end_px`, `x_start_pct`, `x_end_pct`, `mean_um`, `sd_um`, `median_um`, `min_um`, `max_um`, `valid_cols`, `valid_pct` |
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+O` | Open standalone `.e2e` file(s) |
+| `Ctrl+Shift+O` | Connect HEYEX NAS `patients/` folder (read-only) |
+| `Ctrl+E` | Export measurements to CSV |
+| `Ctrl+Shift+E` | Export measurements to formatted Excel (`.xlsx`) |
+| `←` / `→` or Mouse Wheel | Step to previous / next B-scan slice |
+| `Ctrl` + Mouse Wheel | Zoom B-scan and synced thickness profile |
+| `R` | Pin current horizontal sliding window as a Custom ROI |
+| `L` | Toggle ILM / BM contour overlay |
+| `S` | Toggle `N` sector overlays |
+| `W` | Toggle horizontal sliding window |
+| `T` | Toggle Light / Dark theme |
+| `0` | Reset B-scan and thickness profile view |
+| `Ctrl+Q` | Exit |
+
+---
+
+## Development & Testing
+
 ```bash
-python build_script.py
+pip install -e ".[dev]"
+
+# Lint
+ruff check src tests app.py
+
+# Automated unit, read-only NAS safety & headless PySide6/PyQtGraph UI tests
+QT_QPA_PLATFORM=offscreen pytest -v
 ```
-Wait for the compilation to finish. The standalone executable (e.g., `E2E_Extractor.exe` on Windows or a binary on Linux) will be generated inside the `dist/` folder.
+
+---
+
+## Changelog
+
+### [2.0.0] — 2026-11-27
+
+#### Added
+- **PySide6 + PyQtGraph Desktop Workstation (`src/octopy/`):** Complete modular migration with cross-platform Linux, Windows 10/11, and macOS support, adaptive **Light / Dark** themes (`QSettings` persistence), and pure-vector SVG **OCToPy** & **UMH · nBio** institutional branding (sidebar, window icon, README, and institutional About dialog).
+- **Strictly Read-Only HEYEX NAS Browser (`patients/*.pat`):** Background `.pat`/`.pdb` scanner with local SQLite metadata cache, virtualized searchable animal table, canonical filename filtering (ignoring duplicate backup copies like `*(1).edb`), lazy `.edb`/`.sdb` series inspection, and automatic joining of Heidelberg contours (`contour0`/`contour1`), `scaley`, and eye laterality (`L`/`R`).
+- **Dual-Slider Retinal Thickness Analyzer:** Volume slice slider + interactive draggable horizontal sliding window (`LinearRegionItem`), configurable `N` sectors (`2–10`), editable named Custom ROIs, pixel-aligned X-linked thickness profile plot, side Fundus (SLO) preview, and automatic anomaly/quality flagging (`OK`, `UNSEGMENTED`, `LOW_COVERAGE`, `OUT_OF_RANGE`, `INVERTED`).
+- **Clean CSV & Multi-Sheet Excel (`.xlsx`) Exporters:** Rectangular UTF-8-BOM CSV files (`_summary.csv`, `_slices_sectors.csv`, `_custom_rois.csv`), formatted 3-sheet `.xlsx` workbooks (`openpyxl`), annotated PNG capture, and upgraded Batch Processing tab supporting both `.e2e` folders and read-only HEYEX `patients/` directories.
+- **Automated Test Suite (`tests/`):** 35 `pytest` + `pytest-qt` tests covering `.e2e` loading, HEYEX canonical parsing, strictly read-only NAS cache verification, thickness/sector/ROI/anomaly math, CSV/Excel/image export round-trips, pure-vector SVG validation, and headless UI workflows.
+
+#### Removed
+- Removed legacy `Dockerfile` and obsolete `CustomTkinter` modules (`core/`, `ui/`) in favor of the local Python `src/octopy/` package (preserving root `app.py` as a compatible launcher).
+
+### [1.0.0]
+
+#### Added
+- Initial `CustomTkinter` desktop extractor for Heidelberg `.e2e` files supporting single-file preview, batch PNG/multi-page TIFF export, fundus image extraction, anatomical aspect-ratio scaling, and automatic scale bar rendering.
+
+---
+
+## Contributors & License
+
+- **Author:** Alejandro Gombau García ([GitHub](https://github.com/alexgomb) · [LinkedIn](https://www.linkedin.com/in/alejandro-gombau/)) · Grupo nBio, Instituto de Bioingeniería, Universidad Miguel Hernández (`http://nbio.umh.es`)
+- **License:** [MIT License](LICENSE)

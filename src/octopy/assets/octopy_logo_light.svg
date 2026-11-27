@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="OCToPy Logo">
+  <defs>
+    <linearGradient id="octo-body-light" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#7DD3FC"/>
+      <stop offset="55%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+    <radialGradient id="grid-bg-light" cx="50%" cy="45%" r="55%">
+      <stop offset="0%" stop-color="#F0F9FF"/>
+      <stop offset="100%" stop-color="#E0F2FE"/>
+    </radialGradient>
+  </defs>
+
+  <!-- ==================== ETDRS RETINAL GRID ==================== -->
+  <g id="etdrs-grid">
+    <circle cx="128" cy="128" r="98" fill="url(#grid-bg-light)" stroke="#1E3A5F" stroke-width="6.5"/>
+    <circle cx="128" cy="128" r="76" fill="none" stroke="#1E3A5F" stroke-width="3.2" opacity="0.88"/>
+    <circle cx="128" cy="128" r="52" fill="none" stroke="#1E3A5F" stroke-width="2.4" opacity="0.55"/>
+
+    <!-- Radial ETDRS spokes (cardinal + 45 deg diagonals) -->
+    <g stroke="#1E3A5F" stroke-width="3.2" stroke-linecap="round" opacity="0.88">
+      <line x1="128" y1="30" x2="128" y2="66"/>
+      <line x1="128" y1="190" x2="128" y2="226"/>
+      <line x1="30" y1="128" x2="66" y2="128"/>
+      <line x1="190" y1="128" x2="226" y2="128"/>
+      <line x1="58.7" y1="58.7" x2="84" y2="84"/>
+      <line x1="197.3" y1="58.7" x2="172" y2="84"/>
+      <line x1="58.7" y1="197.3" x2="84" y2="172"/>
+      <line x1="197.3" y1="197.3" x2="172" y2="172"/>
+    </g>
+  </g>
+
+  <!-- ==================== OCTOPUS SILHOUETTE (8 TENTACLES) ==================== -->
+  <g id="octopus" stroke="#1E3A5F" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Upper-left tentacle (1) -->
+    <path fill="url(#octo-body-light)" d="M 98,128 C 76,122 68,94 45,92 C 30,90 22,76 31,64 C 37,56 44,61 40,69 C 37,75 43,78 52,79 C 77,82 84,107 104,114 Z"/>
+    <!-- Upper-right tentacle (2) -->
+    <path fill="url(#octo-body-light)" d="M 158,128 C 180,122 188,94 211,92 C 226,90 234,76 225,64 C 219,56 212,61 216,69 C 219,75 213,78 204,79 C 179,82 172,107 152,114 Z"/>
+
+    <!-- Mid-left tentacle (3) -->
+    <path fill="url(#octo-body-light)" d="M 96,138 C 72,140 60,122 38,124 C 24,125 16,138 22,150 C 26,158 34,155 32,146 C 30,139 36,136 44,137 C 64,139 74,154 99,151 Z"/>
+    <!-- Mid-right tentacle (4) -->
+    <path fill="url(#octo-body-light)" d="M 160,138 C 184,140 196,122 218,124 C 232,125 240,138 234,150 C 230,158 222,155 224,146 C 226,139 220,136 212,137 C 192,139 182,154 157,151 Z"/>
+
+    <!-- Lower-outer left tentacle (5) -->
+    <path fill="url(#octo-body-light)" d="M 104,148 C 84,162 66,162 48,174 C 34,183 32,199 45,204 C 54,207 60,199 54,193 C 49,188 53,182 62,178 C 80,170 96,170 113,156 Z"/>
+    <!-- Lower-outer right tentacle (6) -->
+    <path fill="url(#octo-body-light)" d="M 152,148 C 172,162 190,162 208,174 C 222,183 224,199 211,204 C 202,207 196,199 202,193 C 207,188 203,182 194,178 C 176,170 160,170 143,156 Z"/>
+
+    <!-- Lower-inner left tentacle (7) -->
+    <path fill="url(#octo-body-light)" d="M 118,154 C 110,178 96,192 86,208 C 79,220 88,233 102,230 C 111,228 113,219 105,216 C 100,214 101,207 107,199 C 116,187 125,174 127,156 Z"/>
+    <!-- Lower-inner right tentacle (8) -->
+    <path fill="url(#octo-body-light)" d="M 138,154 C 146,178 160,192 170,208 C 177,220 168,233 154,230 C 145,228 143,219 151,216 C 156,214 155,207 149,199 C 140,187 131,174 129,156 Z"/>
+
+    <!-- Head / Mantle -->
+    <path fill="url(#octo-body-light)" d="M 128,70 C 100,70 86,92 88,118 C 89,134 97,147 109,154 C 118,159 138,159 147,154 C 159,147 167,134 168,118 C 170,92 156,70 128,70 Z"/>
+  </g>
+
+  <!-- Gloss highlight on mantle -->
+  <ellipse cx="109" cy="94" rx="7" ry="12" transform="rotate(-24 109 94)" fill="#FFFFFF" opacity="0.65"/>
+  <circle cx="102" cy="110" r="3" fill="#FFFFFF" opacity="0.6"/>
+
+  <!-- Eyes & friendly eyebrows -->
+  <g fill="#1E3A5F">
+    <ellipse cx="113" cy="126" rx="5.2" ry="7.2"/>
+    <ellipse cx="143" cy="126" rx="5.2" ry="7.2"/>
+  </g>
+  <g fill="#FFFFFF">
+    <circle cx="111.5" cy="123.5" r="2.0"/>
+    <circle cx="141.5" cy="123.5" r="2.0"/>
+  </g>
+  <g fill="none" stroke="#1E3A5F" stroke-width="2.6" stroke-linecap="round">
+    <path d="M 106,113 Q 113,109 119,113"/>
+    <path d="M 137,113 Q 143,109 150,113"/>
+    <!-- Subtle smile -->
+    <path d="M 122,139 Q 128,144 134,139"/>
+  </g>
+
+  <!-- Subtle nBio accent dots (retinal segmentation motif at 12 & 6 o'clock) -->
+  <circle cx="128" cy="30" r="4.5" fill="#10B981" stroke="#1E3A5F" stroke-width="2"/>
+  <circle cx="128" cy="226" r="4.5" fill="#EF4444" stroke="#1E3A5F" stroke-width="2"/>
+</svg>
