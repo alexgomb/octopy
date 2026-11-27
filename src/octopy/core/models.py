@@ -61,6 +61,17 @@ class NASPatientRecord:
     patient: PatientMetadata
     edb_count: int = 0
     sdb_count: int = 0
+    pat_mtime_ns: int = 0
+
+    @property
+    def modified_date_str(self) -> str:
+        ts_ns = self.pat_mtime_ns or self.pdb_mtime_ns
+        if ts_ns <= 0:
+            return ""
+        try:
+            return datetime.fromtimestamp(ts_ns / 1e9).strftime("%Y-%m-%d")
+        except (OSError, OverflowError, ValueError):
+            return ""
 
 
 @dataclass
@@ -225,3 +236,26 @@ class VolumeAnalysis:
     included_slices: int
     sector_means_um: list[float]
     sector_sds_um: list[float]
+
+
+@dataclass
+class LongitudinalPoint:
+    """Single exam timepoint in an animal's multi-day retinal thickness trajectory."""
+
+    volume_key: str
+    source_label: str
+    laterality: str  # "L" | "R" | ""
+    exam_date: datetime
+    day_offset: float
+    mean_um: float
+    sd_um: float
+    median_um: float
+    valid_slices: int
+    total_slices: int
+    has_contours: bool
+    summary: SeriesSummary | None = None
+
+    @property
+    def date_str(self) -> str:
+        return self.exam_date.strftime("%Y-%m-%d")
+

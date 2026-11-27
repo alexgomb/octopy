@@ -19,7 +19,9 @@ from PIL import Image
 from octopy.core.analysis import analyze_volume
 from octopy.core.e2e_reader import load_e2e_file
 from octopy.core.models import (
+    LongitudinalPoint,
     OCTSeriesData,
+    PatientMetadata,
     QualityThresholds,
     VolumeAnalysis,
 )
@@ -509,6 +511,57 @@ def export_measurements_xlsx(
 
     wb.save(target)
     return target
+
+
+def export_longitudinal_csv(
+    patient: PatientMetadata,
+    points: list[LongitudinalPoint],
+    output_path: str | Path,
+) -> Path:
+    """Export an animal's longitudinal multi-day thickness progression to a UTF-8-BOM CSV."""
+    target = Path(output_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    headers = [
+        "patient_name",
+        "patient_id",
+        "pat_folder",
+        "sex",
+        "dob",
+        "volume_id",
+        "source_file",
+        "laterality",
+        "exam_date",
+        "day_offset",
+        "mean_um",
+        "sd_um",
+        "median_um",
+        "valid_slices",
+        "total_slices",
+        "segmented",
+    ]
+    rows: list[list] = []
+    for pt in points:
+        rows.append(
+            [
+                patient.display_name,
+                patient.patient_id,
+                patient.pat_folder,
+                patient.sex,
+                patient.dob_str,
+                pt.volume_key,
+                pt.source_label,
+                pt.laterality,
+                pt.exam_date.strftime("%Y-%m-%d %H:%M"),
+                round(pt.day_offset, 2),
+                _excel_num(pt.mean_um),
+                _excel_num(pt.sd_um),
+                _excel_num(pt.median_um),
+                pt.valid_slices,
+                pt.total_slices,
+                "Yes" if pt.has_contours else "No",
+            ]
+        )
+    return _write_csv(target, headers, rows)
 
 
 # ---------------------------------------------------------------------------

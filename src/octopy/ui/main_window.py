@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from octopy import APP_NAME, __version__
 from octopy.core.analysis import analyze_volume
 from octopy.core.exporters import (
+    export_longitudinal_csv,
     export_measurements_csv,
     export_measurements_xlsx,
     export_volume_images,
@@ -30,7 +31,9 @@ from octopy.core.exporters import (
 )
 from octopy.core.models import (
     CustomROI,
+    LongitudinalPoint,
     OCTSeriesData,
+    PatientMetadata,
     QualityThresholds,
     VolumeAnalysis,
 )
@@ -38,6 +41,7 @@ from octopy.core.nas_index import NASIndexCache
 from octopy.ui.batch_tab import BatchTabWidget
 from octopy.ui.branding import create_octopy_icon
 from octopy.ui.dialogs import AboutDialog, SettingsDialog
+from octopy.ui.longitudinal_widget import LongitudinalTimelineWidget
 from octopy.ui.metrics_panel import MetricsPanelWidget
 from octopy.ui.sidebar import SidebarWidget
 from octopy.ui.themes import SUPPORTED_THEMES, get_stylesheet
@@ -71,6 +75,7 @@ class MainWindow(QMainWindow):
         )
         default_sectors = int(self._settings.value("measure/sectors", 5))
         default_window_pct = int(self._settings.value("measure/window_pct", 15))
+        default_days_limit = int(self._settings.value("nas/days_limit", 30))
 
         # Active state
         self._series: OCTSeriesData | None = None
@@ -82,7 +87,7 @@ class MainWindow(QMainWindow):
         self.resize(1380, 880)
         self.setMinimumSize(1024, 680)
 
-        self._build_ui(default_sectors, default_window_pct)
+        self._build_ui(default_sectors, default_window_pct, default_days_limit)
         self._build_menus_and_toolbar()
         self._bind_shortcuts()
         self.apply_theme(self._theme)
@@ -92,7 +97,12 @@ class MainWindow(QMainWindow):
         if last_nas:
             self.sidebar.lbl_nas_path.setText(f"Last NAS: {last_nas} (click Connect NAS to load)")
 
-    def _build_ui(self, default_sectors: int, default_window_pct: int) -> None:
+    def _build_ui(
+        self,
+        default_sectors: int,
+        default_window_pct: int,
+        default_days_limit: int = 30,
+    ) -> None:
         self.main_tabs = QTabWidget()
         self.setCentralWidget(self.main_tabs)
 
@@ -104,21 +114,36 @@ class MainWindow(QMainWindow):
         self.main_splitter = QSplitter(Qt.Orientation.Horizontal)
 
         self.sidebar = SidebarWidget(
-            cache=self._cache, dark_mode=(self._theme == "dark"), parent=self
+            cache=self._cache,
+            dark_mode=(self._theme == "dark"),
+            default_days_limit=default_days_limit,
+            parent=self,
         )
+        self.sidebar.set_thresholds(self._thresholds)
         self.sidebar.spin_sectors.setValue(default_sectors)
         self.sidebar.spin_window_pct.setValue(default_window_pct)
         self.sidebar.chk_exclude_flagged.setChecked(self._thresholds.exclude_flagged_from_summary)
         self.sidebar.series_selected.connect(self.load_series)
+        self.sidebar.patient_timeline_ready.connect(self._on_patient_timeline_ready)
         self.sidebar.controls_changed.connect(self._on_controls_changed)
         self.sidebar.status_message.connect(self.show_status)
         self.sidebar.nas_folder_connected.connect(self._on_nas_connected)
+        self.sidebar.nas_days_filter_changed.connect(self._on_nas_days_filter_changed)
 
-        # Right side: Viewer on top + Metrics Panel on bottom
+        # Right side: Longitudinal strip (auto-shown for multi-day animals) + Viewer + Metrics
         right_panel = QWidget()
         right_layout = QVBoxLayout(right_panel)
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(4)
+
+        self.longitudinal_widget = LongitudinalTimelineWidget(theme=self._theme, parent=self)
+        self.longitudinal_widget.timepoint_selected.connect(
+            self.sidebar.open_series_by_volume_key
+        )
+        self.longitudinal_widget.export_timeline_requested.connect(
+            self.export_timeline_csv_dialog
+        )
+        right_layout.addWidget(self.longitudinal_widget, stretch=0)
 
         self.viewer = OCTViewerWidget(theme=self._theme, parent=self)
         self.viewer.slice_changed.connect(self._on_slice_changed)
@@ -139,7 +164,7 @@ class MainWindow(QMainWindow):
         self.right_splitter.addWidget(self.metrics_panel)
         self.right_splitter.setStretchFactor(0, 3)
         self.right_splitter.setStretchFactor(1, 1)
-        right_layout.addWidget(self.right_splitter)
+        right_layout.addWidget(self.right_splitter, stretch=1)
 
         self.main_splitter.addWidget(self.sidebar)
         self.main_splitter.addWidget(right_panel)
@@ -259,6 +284,7 @@ class MainWindow(QMainWindow):
 
         self.sidebar.set_dark_mode(is_dark)
         self.viewer.apply_theme(self._theme)
+        self.longitudinal_widget.apply_theme(self._theme)
         self.act_toggle_theme.setText("Switch to Light Mode" if is_dark else "Switch to Dark Mode")
 
     def toggle_theme(self) -> None:
@@ -268,11 +294,32 @@ class MainWindow(QMainWindow):
     # Data Loading & Reactive Re-Analysis
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _same_patient(a: PatientMetadata | None, b: PatientMetadata | None) -> bool:
+        if a is None or b is None:
+            return False
+        if a.pat_folder and b.pat_folder:
+            return a.pat_folder == b.pat_folder
+        return a.display_name.lower() == b.display_name.lower()
+
     def show_status(self, message: str) -> None:
         self.status_bar.showMessage(message)
 
     def _on_nas_connected(self, path_str: str) -> None:
         self._settings.setValue("paths/last_nas", path_str)
+
+    def _on_nas_days_filter_changed(self, days: int) -> None:
+        self._settings.setValue("nas/days_limit", int(days))
+
+    def _on_patient_timeline_ready(
+        self,
+        patient: PatientMetadata | None,
+        points: list[LongitudinalPoint],
+    ) -> None:
+        active_vkey = ""
+        if self._series is not None and self._same_patient(self._series.patient, patient):
+            active_vkey = self._series.summary.volume_key
+        self.longitudinal_widget.set_timeline(patient, points, active_volume_key=active_vkey)
 
     def load_series(self, series: OCTSeriesData) -> None:
         """Set active OCT series, reset custom ROIs, run analysis, and refresh viewer & metrics."""
@@ -280,6 +327,8 @@ class MainWindow(QMainWindow):
         self._custom_rois = []
         self._roi_counter = 0
         self.sidebar.update_metadata_card(series)
+        if self._same_patient(self.longitudinal_widget.patient, series.patient):
+            self.longitudinal_widget.set_active_volume(series.summary.volume_key)
         self._recompute_analysis(reset_slice=True)
         self.show_status(
             f"Loaded {series.patient.display_name} · {series.summary.source_label} "
@@ -317,12 +366,17 @@ class MainWindow(QMainWindow):
         self.metrics_panel.update_analysis(self._analysis, self.viewer.current_slice_index)
 
     def _on_controls_changed(self) -> None:
+        prev_exclude = self._thresholds.exclude_flagged_from_summary
+        new_exclude = self.sidebar.chk_exclude_flagged.isChecked()
+        self._thresholds.exclude_flagged_from_summary = new_exclude
         self._settings.setValue("measure/sectors", self.sidebar.spin_sectors.value())
         self._settings.setValue("measure/window_pct", self.sidebar.spin_window_pct.value())
         self._settings.setValue(
             "quality/exclude_flagged",
-            "true" if self.sidebar.chk_exclude_flagged.isChecked() else "false",
+            "true" if new_exclude else "false",
         )
+        if prev_exclude != new_exclude:
+            self.sidebar.set_thresholds(self._thresholds)
         self._recompute_analysis(reset_slice=False)
 
     def _on_slice_changed(self, slice_idx: int) -> None:
@@ -442,6 +496,26 @@ class MainWindow(QMainWindow):
         )
         self.show_status(f"Exported {len(created)} image file(s) to {folder}.")
 
+    def export_timeline_csv_dialog(self) -> None:
+        patient = self.longitudinal_widget.patient
+        points = self.longitudinal_widget.points
+        if patient is None or not points:
+            return
+        prefix = sanitize_filename(f"{patient.display_name}_longitudinal")
+        default_file = str(Path.home() / f"{prefix}.csv")
+        target, _ = QFileDialog.getSaveFileName(
+            self, "Save Longitudinal Progression CSV", default_file, "CSV Files (*.csv)"
+        )
+        if not target:
+            return
+        if not target.lower().endswith(".csv"):
+            target += ".csv"
+        out = export_longitudinal_csv(patient, points, target)
+        QMessageBox.information(
+            self, "Timeline Export Complete", f"Saved longitudinal progression CSV:\n{out}"
+        )
+        self.show_status(f"Exported longitudinal CSV: {out.name}")
+
     # ------------------------------------------------------------------
     # Dialogs & Clean Shutdown
     # ------------------------------------------------------------------
@@ -467,6 +541,7 @@ class MainWindow(QMainWindow):
             self.sidebar.spin_sectors.setValue(sectors)
             self.sidebar.spin_window_pct.setValue(win_pct)
             self.sidebar.chk_exclude_flagged.setChecked(cfg.exclude_flagged_from_summary)
+            self.sidebar.set_thresholds(cfg)
             self.batch_tab.set_thresholds(cfg, sectors)
             self._recompute_analysis(reset_slice=False)
 

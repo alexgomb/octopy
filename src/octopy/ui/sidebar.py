@@ -1,4 +1,4 @@
-"""Left navigation sidebar: read-only HEYEX NAS browser, .e2e loader, metadata card & controls."""
+"""Left navigation sidebar: fast date-filtered read-only HEYEX NAS browser, .e2e loader & controls."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
+    QComboBox,
     QFileDialog,
     QFormLayout,
     QGridLayout,
@@ -38,12 +39,17 @@ from PySide6.QtWidgets import (
 )
 
 from octopy import APP_NAME
+from octopy.core.analysis import (
+    build_longitudinal_timeline,
+    build_longitudinal_timeline_from_series,
+)
 from octopy.core.e2e_reader import load_e2e_file
 from octopy.core.heyex_binary import EDBStudyData
 from octopy.core.models import (
     NASPatientRecord,
     OCTSeriesData,
     PatientMetadata,
+    QualityThresholds,
     SeriesSummary,
 )
 from octopy.core.nas_index import (
@@ -62,7 +68,7 @@ from octopy.ui.branding import render_octopy_pixmap, render_umh_nbio_pixmap
 class NASPatientTableModel(QAbstractTableModel):
     """High-performance virtual table model backing the searchable HEYEX animal list."""
 
-    COLUMNS = ("Animal / Patient", "Folder", "Series")
+    COLUMNS = ("Animal / Patient", "Modified", "Series")
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -106,14 +112,18 @@ class NASPatientTableModel(QAbstractTableModel):
             if col == 0:
                 return rec.patient.display_name
             if col == 1:
-                return rec.pat_folder
+                return rec.modified_date_str or rec.pat_folder
             if col == 2:
                 return str(rec.sdb_count)
+        elif role == Qt.ItemDataRole.ToolTipRole:
+            return f"{rec.patient.display_name}\nFolder: {rec.pat_folder}\nModified: {rec.modified_date_str or '—'}"
         elif role == Qt.ItemDataRole.UserRole:
-            # Combined searchable text for fast single-field proxy filtering
             p = rec.patient
-            return f"{p.display_name} {p.first_name} {p.surname} {p.patient_id} {rec.pat_folder}".lower()
-        elif role == Qt.ItemDataRole.TextAlignmentRole and col == 2:
+            return (
+                f"{p.display_name} {p.first_name} {p.surname} {p.patient_id} "
+                f"{rec.pat_folder} {rec.modified_date_str}"
+            ).lower()
+        elif role == Qt.ItemDataRole.TextAlignmentRole and col in (1, 2):
             return int(Qt.AlignmentFlag.AlignCenter)
         return None
 
@@ -126,23 +136,31 @@ class NASPatientTableModel(QAbstractTableModel):
 class NASScanWorker(QThread):
     batch_ready = Signal(list)
     progress_changed = Signal(int, int)
-    finished_scan = Signal(int, str)  # total_count, error_msg
+    totals_discovered = Signal(int, int)  # matched_count, total_pat_folders
+    finished_scan = Signal(int, int, str)  # matched_count, total_pat_folders, error_msg
 
     def __init__(
         self,
         patients_dir: Path,
         cache: NASIndexCache,
+        days_limit: int | None = 30,
         force_refresh: bool = False,
         parent=None,
     ) -> None:
         super().__init__(parent)
         self._patients_dir = patients_dir
         self._cache = cache
+        self._days_limit = days_limit
         self._force_refresh = force_refresh
         self._cancelled = False
+        self._total_all = 0
 
     def cancel(self) -> None:
         self._cancelled = True
+
+    def _on_totals(self, matched: int, total_all: int) -> None:
+        self._total_all = total_all
+        self.totals_discovered.emit(matched, total_all)
 
     def run(self) -> None:
         try:
@@ -153,25 +171,35 @@ class NASScanWorker(QThread):
                 batch_cb=lambda batch: self.batch_ready.emit(batch),
                 cancel_check=lambda: self._cancelled,
                 force_refresh=self._force_refresh,
+                days_limit=self._days_limit,
+                total_found_cb=self._on_totals,
             )
-            self.finished_scan.emit(len(records), "")
+            self.finished_scan.emit(len(records), self._total_all, "")
         except Exception as exc:
-            self.finished_scan.emit(0, str(exc))
+            self.finished_scan.emit(0, self._total_all, str(exc))
 
 
 class PatientSeriesListWorker(QThread):
-    series_ready = Signal(object, list, dict, str)  # NASPatientRecord, summaries, edb_cache, err
+    # NASPatientRecord, summaries, edb_cache, longitudinal_points, err
+    series_ready = Signal(object, list, dict, list, str)
 
-    def __init__(self, record: NASPatientRecord, parent=None) -> None:
+    def __init__(
+        self,
+        record: NASPatientRecord,
+        thresholds: QualityThresholds,
+        parent=None,
+    ) -> None:
         super().__init__(parent)
         self._record = record
+        self._thresholds = thresholds
 
     def run(self) -> None:
         try:
             summaries, edb_cache = list_patient_series(self._record.pat_dir, self._record.patient)
-            self.series_ready.emit(self._record, summaries, edb_cache, "")
+            timeline = build_longitudinal_timeline(summaries, edb_cache, thresholds=self._thresholds)
+            self.series_ready.emit(self._record, summaries, edb_cache, timeline, "")
         except Exception as exc:
-            self.series_ready.emit(self._record, [], {}, str(exc))
+            self.series_ready.emit(self._record, [], {}, [], str(exc))
 
 
 class SeriesLoadWorker(QThread):
@@ -215,8 +243,7 @@ class E2ELoadWorker(QThread):
                 loaded_all.extend(load_e2e_file(path))
             except Exception as exc:
                 errors.append(f"{path.name}: {exc}")
-        err_msg = "\n".join(errors)
-        self.loaded.emit(loaded_all, err_msg)
+        self.loaded.emit(loaded_all, "\n".join(errors))
 
 
 # ---------------------------------------------------------------------------
@@ -225,17 +252,26 @@ class E2ELoadWorker(QThread):
 
 
 class SidebarWidget(QWidget):
-    """Unified left sidebar hosting NAS browser, .e2e loader, metadata card, and overlay controls."""
+    """Unified left sidebar hosting fast date-filtered NAS browser, .e2e loader & controls."""
 
     series_selected = Signal(object)  # OCTSeriesData
+    patient_timeline_ready = Signal(object, list)  # PatientMetadata | None, list[LongitudinalPoint]
     controls_changed = Signal()
     status_message = Signal(str)
     nas_folder_connected = Signal(str)
+    nas_days_filter_changed = Signal(int)  # 0 means All, >0 means last N days
 
-    def __init__(self, cache: NASIndexCache, dark_mode: bool = False, parent=None) -> None:
+    def __init__(
+        self,
+        cache: NASIndexCache,
+        dark_mode: bool = False,
+        default_days_limit: int = 30,
+        parent=None,
+    ) -> None:
         super().__init__(parent)
         self._cache = cache
         self._dark_mode = dark_mode
+        self._thresholds = QualityThresholds()
         self._nas_root: Path | None = None
         self._active_patient_rec: NASPatientRecord | None = None
         self._active_edb_cache: dict[Path, EDBStudyData] = {}
@@ -247,11 +283,11 @@ class SidebarWidget(QWidget):
         self._series_load_worker: SeriesLoadWorker | None = None
         self._e2e_load_worker: E2ELoadWorker | None = None
 
-        self.setMinimumWidth(300)
-        self.setMaximumWidth(400)
-        self._build_ui()
+        self.setMinimumWidth(315)
+        self.setMaximumWidth(420)
+        self._build_ui(default_days_limit)
 
-    def _build_ui(self) -> None:
+    def _build_ui(self, default_days_limit: int) -> None:
         outer = QVBoxLayout(self)
         outer.setContentsMargins(6, 6, 6, 6)
         outer.setSpacing(8)
@@ -276,14 +312,13 @@ class SidebarWidget(QWidget):
 
         # Source Switcher Tabs: HEYEX NAS (Read-Only) vs Standalone .e2e
         self.source_tabs = QTabWidget()
-        self.source_tabs.addTab(self._build_nas_tab(), "HEYEX NAS")
+        self.source_tabs.addTab(self._build_nas_tab(default_days_limit), "HEYEX NAS")
         self.source_tabs.addTab(self._build_e2e_tab(), ".e2e Files")
         outer.addWidget(self.source_tabs, stretch=4)
 
-        # Compact Metadata + Measurement Controls in clean lower tabs (zero awkward clipping!)
+        # Compact Metadata + Measurement Controls in clean lower tabs
         self.info_tabs = QTabWidget()
 
-        # Tab A: Display & Measurement Controls (visible by default for immediate slider/sector tuning)
         ctrl_tab = QWidget()
         ctrl_grid = QGridLayout(ctrl_tab)
         ctrl_grid.setContentsMargins(8, 8, 8, 8)
@@ -341,7 +376,6 @@ class SidebarWidget(QWidget):
 
         self.info_tabs.addTab(ctrl_tab, "Display && Controls")
 
-        # Tab B: Animal & Scan Metadata Card
         meta_tab = QWidget()
         meta_form = QFormLayout(meta_tab)
         meta_form.setContentsMargins(10, 8, 10, 8)
@@ -373,11 +407,11 @@ class SidebarWidget(QWidget):
         self.lbl_umh_banner.setPixmap(render_umh_nbio_pixmap(width=230, dark_mode=self._dark_mode))
         outer.addWidget(self.lbl_umh_banner)
 
-    def _build_nas_tab(self) -> QWidget:
+    def _build_nas_tab(self, default_days_limit: int) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
         layout.setContentsMargins(6, 6, 6, 6)
-        layout.setSpacing(6)
+        layout.setSpacing(5)
 
         top_row = QHBoxLayout()
         top_row.setSpacing(6)
@@ -406,8 +440,51 @@ class SidebarWidget(QWidget):
         path_row.addWidget(ro_badge)
         layout.addLayout(path_row)
 
+        # Date Window Filter Row (skips older *.pat folders BEFORE touching SMB subdirs!)
+        date_row = QHBoxLayout()
+        date_row.setSpacing(6)
+        date_row.addWidget(QLabel("Period:"))
+
+        self.combo_nas_days = QComboBox()
+        self.combo_nas_days.setToolTip(
+            "Pre-filter *.pat folders by last modified date for instant loading on large NAS shares"
+        )
+        presets = [
+            ("Last 7 days", 7),
+            ("Last 20 days", 20),
+            ("Last 30 days", 30),
+            ("Last 90 days", 90),
+            ("Last 365 days", 365),
+            ("Custom days...", -1),
+            ("All animals", 0),
+        ]
+        for label, val in presets:
+            self.combo_nas_days.addItem(label, val)
+
+        self.spin_custom_days = QSpinBox()
+        self.spin_custom_days.setRange(1, 3650)
+        self.spin_custom_days.setSuffix(" d")
+        self.spin_custom_days.setValue(max(1, default_days_limit or 30))
+        self.spin_custom_days.setFixedWidth(68)
+        self.spin_custom_days.setVisible(False)
+        self.spin_custom_days.editingFinished.connect(self._on_days_filter_changed)
+
+        # Select initial preset cleanly
+        preset_vals = [v for _, v in presets]
+        if default_days_limit in preset_vals:
+            self.combo_nas_days.setCurrentIndex(preset_vals.index(default_days_limit))
+        else:
+            self.combo_nas_days.setCurrentIndex(preset_vals.index(-1))
+            self.spin_custom_days.setValue(max(1, default_days_limit))
+            self.spin_custom_days.setVisible(True)
+
+        self.combo_nas_days.currentIndexChanged.connect(self._on_days_combo_changed)
+        date_row.addWidget(self.combo_nas_days, stretch=1)
+        date_row.addWidget(self.spin_custom_days)
+        layout.addLayout(date_row)
+
         self.edit_nas_search = QLineEdit()
-        self.edit_nas_search.setPlaceholderText("Search animal, ID, or *.pat folder...")
+        self.edit_nas_search.setPlaceholderText("Search animal, ID, date, or *.pat...")
         self.edit_nas_search.setClearButtonEnabled(True)
         layout.addWidget(self.edit_nas_search)
 
@@ -441,13 +518,13 @@ class SidebarWidget(QWidget):
         )
         layout.addWidget(self.tbl_nas_patients, stretch=3)
 
-        # Series List for Selected Animal
+        # Series List for Selected Animal (with Date column for longitudinal tracking)
         lbl_ser = QLabel("Exam Series (click to open)")
         lbl_ser.setObjectName("MutedLabel")
         layout.addWidget(lbl_ser)
 
         self.tree_nas_series = QTreeWidget()
-        self.tree_nas_series.setHeaderLabels(["Series", "Eye", "Slices", "Status"])
+        self.tree_nas_series.setHeaderLabels(["Series", "Date", "Eye", "Sl", "Status"])
         self.tree_nas_series.setRootIsDecorated(False)
         self.tree_nas_series.setAlternatingRowColors(True)
         shdr = self.tree_nas_series.header()
@@ -455,6 +532,7 @@ class SidebarWidget(QWidget):
         shdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         shdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         shdr.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        shdr.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         self.tree_nas_series.itemClicked.connect(self._on_nas_series_clicked)
         layout.addWidget(self.tree_nas_series, stretch=2)
 
@@ -487,13 +565,46 @@ class SidebarWidget(QWidget):
         return tab
 
     # ------------------------------------------------------------------
+    # Date Filter Helpers & Settings Sync
+    # ------------------------------------------------------------------
+
+    def active_days_limit(self) -> int | None:
+        """Return positive integer days limit, or None for All animals."""
+        data = int(self.combo_nas_days.currentData())
+        if data == 0:
+            return None
+        if data < 0:
+            return max(1, self.spin_custom_days.value())
+        return data
+
+    def set_thresholds(self, thresholds: QualityThresholds) -> None:
+        self._thresholds = thresholds
+        # Recompute active animal's longitudinal timeline with updated thresholds
+        if self._active_patient_rec is not None and self._active_summaries:
+            timeline = build_longitudinal_timeline(
+                self._active_summaries, self._active_edb_cache, thresholds=self._thresholds
+            )
+            self.patient_timeline_ready.emit(self._active_patient_rec.patient, timeline)
+
+    def _on_days_combo_changed(self) -> None:
+        is_custom = int(self.combo_nas_days.currentData()) < 0
+        self.spin_custom_days.setVisible(is_custom)
+        self._on_days_filter_changed()
+
+    def _on_days_filter_changed(self) -> None:
+        days = self.active_days_limit()
+        self.nas_days_filter_changed.emit(0 if days is None else days)
+        if self._nas_root is not None:
+            self.refresh_nas(force=False)
+
+    # ------------------------------------------------------------------
     # Theme & Metadata Updates
     # ------------------------------------------------------------------
 
     def set_dark_mode(self, dark_mode: bool) -> None:
         self._dark_mode = dark_mode
         self.lbl_app_logo.setPixmap(render_octopy_pixmap(38, dark_mode=dark_mode))
-        self.lbl_umh_banner.setPixmap(render_umh_nbio_pixmap(width=240, dark_mode=dark_mode))
+        self.lbl_umh_banner.setPixmap(render_umh_nbio_pixmap(width=230, dark_mode=dark_mode))
 
     def update_metadata_card(self, series: OCTSeriesData | None) -> None:
         if series is None:
@@ -519,7 +630,7 @@ class SidebarWidget(QWidget):
         self.lbl_meta_scale.setText(f"{series.scaley_um:.3f} µm/px")
 
     # ------------------------------------------------------------------
-    # NAS Connection & Background Indexing
+    # NAS Connection & Fast Date-Filtered Background Indexing
     # ------------------------------------------------------------------
 
     def prompt_connect_nas(self) -> None:
@@ -549,29 +660,50 @@ class SidebarWidget(QWidget):
         self.tree_nas_series.clear()
         self.nas_progress.setValue(0)
         self.nas_progress.setVisible(True)
-        self.status_message.emit(f"Indexing HEYEX folder (read-only): {self._nas_root} ...")
+        days = self.active_days_limit()
+        scope_txt = f"last {days} days" if days else "all animals"
+        self.status_message.emit(f"Scanning HEYEX folder ({scope_txt}, read-only)...")
 
         self._scan_worker = NASScanWorker(
-            self._nas_root, self._cache, force_refresh=force, parent=self
+            self._nas_root,
+            self._cache,
+            days_limit=days,
+            force_refresh=force,
+            parent=self,
         )
         self._scan_worker.batch_ready.connect(self.nas_model.append_batch)
         self._scan_worker.progress_changed.connect(self._on_scan_progress)
+        self._scan_worker.totals_discovered.connect(self._on_totals_discovered)
         self._scan_worker.finished_scan.connect(self._on_scan_finished)
         self._scan_worker.start()
+
+    def _on_totals_discovered(self, matched: int, total_all: int) -> None:
+        if matched > 0:
+            self.nas_progress.setMaximum(matched)
 
     def _on_scan_progress(self, cur: int, tot: int) -> None:
         if tot > 0:
             self.nas_progress.setMaximum(tot)
             self.nas_progress.setValue(cur)
 
-    def _on_scan_finished(self, count: int, err: str) -> None:
+    def _on_scan_finished(self, matched: int, total_all: int, err: str) -> None:
         self.nas_progress.setVisible(False)
         if err:
             self.status_message.emit(f"NAS indexing error: {err}")
+            return
+        days = self.active_days_limit()
+        if days:
+            if matched == 0 and total_all > 0:
+                self.status_message.emit(
+                    f"0 folders modified in last {days} days (of {total_all:,} total) — "
+                    "widen the Period filter or select 'All animals'."
+                )
+            else:
+                self.status_message.emit(
+                    f"Showing {matched:,} animal(s) modified in last {days} days (of {total_all:,} total)."
+                )
         else:
-            self.status_message.emit(
-                f"Indexed {count} HEYEX animal folder(s) (read-only cache updated)."
-            )
+            self.status_message.emit(f"Indexed {matched:,} HEYEX animal folder(s) (read-only cache updated).")
 
     def _on_nas_patient_selected(self, current: QModelIndex, _previous: QModelIndex) -> None:
         if not current.isValid():
@@ -586,7 +718,7 @@ class SidebarWidget(QWidget):
 
         if self._series_list_worker is not None and self._series_list_worker.isRunning():
             self._series_list_worker.wait(500)
-        self._series_list_worker = PatientSeriesListWorker(rec, parent=self)
+        self._series_list_worker = PatientSeriesListWorker(rec, self._thresholds, parent=self)
         self._series_list_worker.series_ready.connect(self._on_patient_series_ready)
         self._series_list_worker.start()
 
@@ -595,6 +727,7 @@ class SidebarWidget(QWidget):
         rec: NASPatientRecord,
         summaries: list[SeriesSummary],
         edb_cache: dict,
+        timeline: list,
         err: str,
     ) -> None:
         if rec != self._active_patient_rec:
@@ -608,25 +741,34 @@ class SidebarWidget(QWidget):
         self.tree_nas_series.clear()
 
         for idx, sm in enumerate(summaries):
+            short_date = sm.acquisition_date.strftime("%Y-%m-%d") if sm.acquisition_date else "—"
             item = QTreeWidgetItem(
                 [
-                    f"{sm.source_label} ({sm.width}×{sm.height})" if sm.width else sm.source_label,
+                    sm.source_label,
+                    short_date,
                     sm.laterality or "—",
                     str(sm.num_slices),
                     sm.status_badge,
                 ]
             )
             item.setData(0, Qt.ItemDataRole.UserRole, idx)
+            item.setToolTip(
+                0, f"{sm.source_label} · {sm.width}×{sm.height} px · {sm.acquisition_date_str or 'No date'}"
+            )
             if sm.has_contours:
-                item.setForeground(3, QColor("#10B981" if not self._dark_mode else "#34D399"))
+                item.setForeground(4, QColor("#10B981" if not self._dark_mode else "#34D399"))
             elif not sm.has_oct:
-                item.setForeground(3, QColor("#94A3B8"))
+                item.setForeground(4, QColor("#94A3B8"))
             else:
-                item.setForeground(3, QColor("#D97706" if not self._dark_mode else "#FBBF24"))
+                item.setForeground(4, QColor("#D97706" if not self._dark_mode else "#FBBF24"))
             self.tree_nas_series.addTopLevelItem(item)
 
+        self.patient_timeline_ready.emit(rec.patient, timeline)
+
+        n_days = len({pt.exam_date.date() for pt in timeline}) if timeline else 0
+        day_note = f" across {n_days} days" if n_days >= 2 else ""
         self.status_message.emit(
-            f"{rec.patient.display_name}: {len(summaries)} series found "
+            f"{rec.patient.display_name}: {len(summaries)} series{day_note} "
             f"({sum(1 for s in summaries if s.has_contours)} segmented)."
         )
 
@@ -641,6 +783,24 @@ class SidebarWidget(QWidget):
         if self._active_patient_rec is None:
             return
         self.load_nas_series(sm, self._active_patient_rec.patient)
+
+    def open_series_by_volume_key(self, volume_key: str) -> None:
+        """Open a series directly by volume_key (triggered when clicking a longitudinal chart point)."""
+        # First check active NAS patient's series
+        if self._active_patient_rec is not None:
+            for idx, sm in enumerate(self._active_summaries):
+                if sm.volume_key == volume_key and sm.has_oct:
+                    item = self.tree_nas_series.topLevelItem(idx)
+                    if item is not None:
+                        self.tree_nas_series.setCurrentItem(item)
+                    self.load_nas_series(sm, self._active_patient_rec.patient)
+                    return
+
+        # Fallback: check loaded standalone .e2e list
+        for row, sd in enumerate(self._e2e_series):
+            if sd.summary.volume_key == volume_key:
+                self.list_e2e.setCurrentRow(row)
+                return
 
     def load_nas_series(self, summary: SeriesSummary, patient: PatientMetadata) -> None:
         self.status_message.emit(f"Loading {summary.source_label} (read-only)...")
@@ -730,6 +890,14 @@ class SidebarWidget(QWidget):
         if 0 <= row < len(self._e2e_series):
             sd = self._e2e_series[row]
             self.update_metadata_card(sd)
+            # Check whether multiple loaded .e2e volumes belong to this same animal across days
+            same_animal = [
+                other
+                for other in self._e2e_series
+                if other.patient.display_name.lower() == sd.patient.display_name.lower()
+            ]
+            timeline = build_longitudinal_timeline_from_series(same_animal, self._thresholds)
+            self.patient_timeline_ready.emit(sd.patient, timeline)
             self.series_selected.emit(sd)
 
     # ------------------------------------------------------------------

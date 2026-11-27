@@ -150,3 +150,57 @@ def test_image_and_batch_exports(tmp_path: Path) -> None:
     assert (batch_out / "batch_thickness_report.xlsx").is_file()
     assert (batch_out / "batch_all_volumes_summary.csv").is_file()
     assert any("Batch processing finished." in line for line in logs)
+
+
+def test_export_longitudinal_csv_round_trip(tmp_path: Path) -> None:
+    from datetime import datetime
+
+    from octopy.core.exporters import export_longitudinal_csv
+    from octopy.core.models import LongitudinalPoint
+
+    patient = PatientMetadata(
+        first_name="CohortA",
+        surname="RD10_Mouse_07",
+        pat_folder="00000007.pat",
+    )
+    points = [
+        LongitudinalPoint(
+            volume_key="7_1_1",
+            source_label="00000001.sdb",
+            laterality="L",
+            exam_date=datetime(2026, 3, 1, 9, 0),
+            day_offset=0.0,
+            mean_um=212.5,
+            sd_um=8.2,
+            median_um=213.0,
+            valid_slices=19,
+            total_slices=19,
+            has_contours=True,
+        ),
+        LongitudinalPoint(
+            volume_key="7_2_1",
+            source_label="00000002.sdb",
+            laterality="L",
+            exam_date=datetime(2026, 3, 15, 9, 0),
+            day_offset=14.0,
+            mean_um=float("nan"),
+            sd_um=float("nan"),
+            median_um=float("nan"),
+            valid_slices=0,
+            total_slices=19,
+            has_contours=False,
+        ),
+    ]
+    out = export_longitudinal_csv(patient, points, tmp_path / "timeline.csv")
+    assert out.is_file()
+    with open(out, encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 2
+    assert rows[0]["patient_name"] == "RD10_Mouse_07, CohortA"
+    assert rows[0]["exam_date"] == "2026-03-01 09:00"
+    assert float(rows[0]["mean_um"]) == 212.5
+    assert rows[0]["segmented"] == "Yes"
+    assert rows[1]["day_offset"] == "14.0"
+    assert rows[1]["mean_um"] == ""
+    assert rows[1]["segmented"] == "No"
+

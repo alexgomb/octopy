@@ -120,15 +120,118 @@ def test_nas_index_cache_strictly_read_only_on_patients_dir(tmp_path: Path) -> N
     )
     assert len(recs1) == 2
     assert sum(emitted_batches) == 2
-    assert recs1[0].edb_count == 1  # Backup "(1).edb" ignored
-    assert recs1[0].sdb_count == 2
-    assert recs1[1].sdb_count == 3
+    by_folder = {r.pat_folder: r for r in recs1}
+    assert by_folder["00000001.pat"].edb_count == 1  # Backup "(1).edb" ignored
+    assert by_folder["00000001.pat"].sdb_count == 2
+    assert by_folder["00000002.pat"].sdb_count == 3
 
-    # Repeat scan hits local cache
+    # Repeat scan hits local cache (zero subfolder IO when pat_mtime_ns unchanged)
     recs2 = scan_patients_directory(nas_dir, cache=cache)
-    assert [r.pat_folder for r in recs2] == ["00000001.pat", "00000002.pat"]
+    assert {r.pat_folder for r in recs2} == {"00000001.pat", "00000002.pat"}
     assert cache_path.is_file()
 
     # Safety invariant: ZERO files added, removed, or modified inside patients/
     after = _snapshot(nas_dir)
     assert before == after
+
+
+def test_scan_patients_date_filter_and_zero_subdir_cache_hits(tmp_path: Path, monkeypatch) -> None:
+    import sqlite3
+    import time
+
+    from octopy.core import nas_index
+
+    nas_dir = tmp_path / "patients"
+    nas_dir.mkdir()
+    now = time.time()
+
+    specs = [
+        ("00000001.pat", now - 5 * 86400),
+        ("00000002.pat", now - 25 * 86400),
+        ("00000003.pat", now - 60 * 86400),
+    ]
+    for folder, mtime in specs:
+        pdir = nas_dir / folder
+        pdir.mkdir()
+        (pdir / f"{folder[:-4]}.pdb").write_bytes(b"placeholder")
+        (pdir / "00000010.sdb").write_bytes(b"placeholder")
+        os.utime(pdir, (mtime, mtime))
+
+    read_calls: list[str] = []
+    real_reader = nas_index._read_single_pat_folder
+
+    def _spy_reader(folder_name, pat_dir, pat_mtime_ns, cached):
+        read_calls.append(folder_name)
+        return real_reader(folder_name, pat_dir, pat_mtime_ns, cached)
+
+    monkeypatch.setattr(nas_index, "_read_single_pat_folder", _spy_reader)
+
+    cache = NASIndexCache(tmp_path / "nas_cache.sqlite3")
+    totals: list[tuple[int, int]] = []
+
+    # 1) Last 20 days -> ONLY 00000001.pat is opened; older folders never entered!
+    recs_20 = scan_patients_directory(
+        nas_dir,
+        cache=cache,
+        days_limit=20,
+        total_found_cb=lambda m, t: totals.append((m, t)),
+    )
+    assert [r.pat_folder for r in recs_20] == ["00000001.pat"]
+    assert totals[-1] == (1, 3)
+    assert read_calls == ["00000001.pat"]
+
+    # 2) Last 30 days -> 00000001.pat served from cache (0 subdir calls!), only 00000002.pat read
+    read_calls.clear()
+    recs_30 = scan_patients_directory(
+        nas_dir,
+        cache=cache,
+        days_limit=30,
+        total_found_cb=lambda m, t: totals.append((m, t)),
+    )
+    assert [r.pat_folder for r in recs_30] == ["00000001.pat", "00000002.pat"]
+    assert totals[-1] == (2, 3)
+    assert read_calls == ["00000002.pat"]
+
+    # 3) All animals -> newest-first, only 00000003.pat read
+    read_calls.clear()
+    recs_all = scan_patients_directory(nas_dir, cache=cache, days_limit=None)
+    assert [r.pat_folder for r in recs_all] == ["00000001.pat", "00000002.pat", "00000003.pat"]
+    assert read_calls == ["00000003.pat"]
+
+    # 4) Narrowing back to 7 days hits cache with ZERO subdir reads AND keeps all 3 cached!
+    read_calls.clear()
+    recs_7 = scan_patients_directory(nas_dir, cache=cache, days_limit=7)
+    assert [r.pat_folder for r in recs_7] == ["00000001.pat"]
+    assert read_calls == []
+    assert len(cache.load_root_map(nas_dir)) == 3
+
+    # 5) Legacy SQLite schema without pat_mtime_ns migrates automatically
+    legacy_db = tmp_path / "legacy_cache.sqlite3"
+    with sqlite3.connect(legacy_db) as conn:
+        conn.execute(
+            """
+            CREATE TABLE pat_index (
+                nas_root TEXT NOT NULL,
+                pat_folder TEXT NOT NULL,
+                pdb_filename TEXT NOT NULL,
+                pdb_mtime_ns INTEGER NOT NULL,
+                pdb_size INTEGER NOT NULL,
+                patient_db_id INTEGER,
+                first_name TEXT,
+                surname TEXT,
+                patient_id TEXT,
+                sex TEXT,
+                dob TEXT,
+                edb_count INTEGER DEFAULT 0,
+                sdb_count INTEGER DEFAULT 0,
+                PRIMARY KEY (nas_root, pat_folder)
+            )
+            """
+        )
+    migrated = NASIndexCache(legacy_db)
+    recs_mig = scan_patients_directory(nas_dir, cache=migrated, days_limit=30)
+    assert [r.pat_folder for r in recs_mig] == ["00000001.pat", "00000002.pat"]
+    with sqlite3.connect(legacy_db) as conn:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(pat_index)").fetchall()}
+    assert "pat_mtime_ns" in cols
+
