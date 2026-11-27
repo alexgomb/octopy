@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import numpy as np
 
+from octopy.core.heyex_binary import EDBStudyData, build_contour_set_from_dict
 from octopy.core.models import (
     CustomROI,
+    LongitudinalPoint,
     OCTSeriesData,
     QualityThresholds,
     RegionStats,
+    SeriesSummary,
     SliceAnalysis,
     VolumeAnalysis,
 )
@@ -269,3 +272,154 @@ def analyze_volume(
         sector_means_um=sector_means,
         sector_sds_um=sector_sds,
     )
+
+
+def compute_series_quick_thickness(
+    edb_data: EDBStudyData | None,
+    summary: SeriesSummary,
+    thresholds: QualityThresholds | None = None,
+) -> tuple[float, float, float, int]:
+    """Compute volume (mean_um, sd_um, median_um, valid_slices) straight from .edb contours.
+
+    Runs in milliseconds without loading .sdb B-scan pixel arrays, matching `analyze_volume` 1:1.
+    """
+    cfg = thresholds or QualityThresholds()
+    n_slices = summary.num_slices
+    if edb_data is None or n_slices <= 0:
+        return float("nan"), float("nan"), float("nan"), 0
+
+    contour_map = edb_data.contours.get(summary.volume_key)
+    if not contour_map:
+        return float("nan"), float("nan"), float("nan"), 0
+
+    cset = build_contour_set_from_dict(contour_map, n_slices)
+    if not cset.has_valid_retinal_bounds():
+        return float("nan"), float("nan"), float("nan"), 0
+
+    scaley_um = (summary.scaley_mm or 0.0038716697599738836) * 1000.0
+    slice_means: list[float] = []
+    valid_col_chunks: list[np.ndarray] = []
+    valid_slices = 0
+
+    for s_idx in range(n_slices):
+        ilm = cset.ilm[s_idx]
+        bm = cset.bm[s_idx]
+        width_px = summary.width
+        if width_px <= 0:
+            if ilm is not None:
+                width_px = len(ilm)
+            elif bm is not None:
+                width_px = len(bm)
+        if width_px <= 0:
+            continue
+
+        profile, inv_count = compute_thickness_profile(ilm, bm, width_px, scaley_um)
+        gstats = compute_region_stats(profile, 0, width_px, label="Full B-Scan")
+        qflag, _ = evaluate_slice_quality(gstats, inv_count, cfg)
+
+        if qflag == "OK":
+            valid_slices += 1
+            included = True
+        elif qflag == "UNSEGMENTED":
+            included = False
+        else:
+            included = not cfg.exclude_flagged_from_summary
+
+        if included and gstats.valid_cols > 0:
+            slice_means.append(gstats.mean_um)
+            valid_col_chunks.append(profile[~np.isnan(profile)])
+
+    if not slice_means:
+        return float("nan"), float("nan"), float("nan"), valid_slices
+
+    means_arr = np.asarray(slice_means, dtype=np.float64)
+    all_cols = np.concatenate(valid_col_chunks)
+    return (
+        float(np.nanmean(means_arr)),
+        float(np.nanstd(means_arr, ddof=0)),
+        float(np.median(all_cols)),
+        valid_slices,
+    )
+
+
+def build_longitudinal_timeline(
+    summaries: list[SeriesSummary],
+    edb_cache: dict,
+    thresholds: QualityThresholds | None = None,
+) -> list[LongitudinalPoint]:
+    """Build chronological multi-day thickness trajectory for one HEYEX animal from .edb metadata."""
+    cfg = thresholds or QualityThresholds()
+    oct_with_dates = [s for s in summaries if s.has_oct and s.acquisition_date is not None]
+    if not oct_with_dates:
+        return []
+
+    oct_with_dates.sort(key=lambda s: (s.acquisition_date, s.laterality, s.series_id or 0))
+    first_dt = oct_with_dates[0].acquisition_date
+
+    points: list[LongitudinalPoint] = []
+    for sm in oct_with_dates:
+        edata = edb_cache.get(sm.edb_path) if (edb_cache and sm.edb_path is not None) else None
+        mean_um, sd_um, med_um, valid_sl = compute_series_quick_thickness(edata, sm, cfg)
+        assert sm.acquisition_date is not None and first_dt is not None
+        day_offset = (sm.acquisition_date - first_dt).total_seconds() / 86400.0
+        points.append(
+            LongitudinalPoint(
+                volume_key=sm.volume_key,
+                source_label=sm.source_label,
+                laterality=sm.laterality,
+                exam_date=sm.acquisition_date,
+                day_offset=round(day_offset, 2),
+                mean_um=mean_um,
+                sd_um=sd_um,
+                median_um=med_um,
+                valid_slices=valid_sl,
+                total_slices=sm.num_slices,
+                has_contours=sm.has_contours,
+                summary=sm,
+            )
+        )
+    return points
+
+
+def build_longitudinal_timeline_from_series(
+    series_list: list[OCTSeriesData],
+    thresholds: QualityThresholds | None = None,
+) -> list[LongitudinalPoint]:
+    """Build chronological trajectory from loaded standalone .e2e volumes sharing the same animal."""
+    cfg = thresholds or QualityThresholds()
+    dated = [sd for sd in series_list if sd.summary.acquisition_date is not None]
+    if not dated:
+        return []
+
+    dated.sort(key=lambda sd: (sd.summary.acquisition_date, sd.summary.laterality, sd.summary.volume_key))
+    first_dt = dated[0].summary.acquisition_date
+
+    points: list[LongitudinalPoint] = []
+    for sd in dated:
+        an = analyze_volume(sd, num_sectors=3, thresholds=cfg)
+        sm = sd.summary
+        assert sm.acquisition_date is not None and first_dt is not None
+        day_offset = (sm.acquisition_date - first_dt).total_seconds() / 86400.0
+        points.append(
+            LongitudinalPoint(
+                volume_key=sm.volume_key,
+                source_label=sm.source_label,
+                laterality=sm.laterality,
+                exam_date=sm.acquisition_date,
+                day_offset=round(day_offset, 2),
+                mean_um=an.mean_um,
+                sd_um=an.sd_um,
+                median_um=an.median_um,
+                valid_slices=an.valid_slices,
+                total_slices=sd.num_slices,
+                has_contours=sm.has_contours,
+                summary=sm,
+            )
+        )
+    return points
+
+
+def has_multiple_days(points: list[LongitudinalPoint]) -> bool:
+    """Return True when the timeline spans at least two distinct calendar days."""
+    return len({p.exam_date.date() for p in points}) >= 2
+

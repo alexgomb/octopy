@@ -41,9 +41,13 @@ In addition to extracting anatomically scaled B-scans and SLO fundus images from
 
 ### Key Features
 
-- **Strictly Read-Only HEYEX NAS Browser (`patients/*.pat`):**
-  - Indexes hundreds or thousands of `*.pat` folders in the background by reading `.pdb` metadata in binary read-only mode (`"rb"`), storing an incremental **local SQLite cache** strictly inside the local user app-data directory—**never writing or locking files on the NAS**.
+- **Fast, Strictly Read-Only HEYEX NAS Browser (`patients/*.pat`):**
+  - **Period Date-Range Pre-Filter (`Last 7 / 20 / 30 / 90 / 365 days`, Custom `N` days, or `All animals`; default 30 days):** Skips older `*.pat` folders using top-level directory modification timestamps *before* entering any subfolder, avoiding thousands of SMB/CIFS round-trips on large lab archives and sorting the most recently acquired animals first.
+  - Reads `.pdb` metadata in binary read-only mode (`"rb"`) across a bounded worker pool and stores an incremental **local SQLite cache** strictly inside the local user app-data directory (zero subfolder calls on cache hits; **never writing or locking files on the NAS**).
   - Lazily inspects `.edb` and `.sdb` headers when an animal is selected, automatically ignores duplicate backup copies (e.g., `00000011 (1).edb`), tags series as `Segmented`, `Unsegmented`, or `Fundus only`, and joins `.edb` contours (`contour0` = ILM, `contour1` = BM/RPE), axial scale (`scaley`), and eye laterality (`L`/`R`) with `.sdb` B-scan images.
+- **Longitudinal Multi-Day Progression Chart (`PyQtGraph`):**
+  - Automatically appears whenever an animal has OCT records spanning **≥ 2 distinct calendar days** (and stays neatly hidden for single-day exams).
+  - Computes retinal thickness (`Mean ± SD`) across every timepoint directly from `.edb` contours in milliseconds (without loading `.sdb` pixel volumes), plots separate progression lines for **OS (Left)** and **OD (Right)**, unmistakably highlights the **currently active timepoint** (`★` + vertical dashed cursor + callout badge), lets you **click any point on the chart** to jump straight to that visit, and exports cleanly to `*_longitudinal.csv`.
 - **Standalone `.e2e` Multi-Volume Support:** Open individual `.e2e` / `.E2E` files or entire folders, supporting multi-volume exams across mixed horizontal resolutions (`384`, `512`, `768`, `1536 px`) while preserving exact `496 px` axial resolution (`~3.872 µm/px`).
 - **Dual-Slider Interactive Thickness Viewer (`PyQtGraph`):**
   - **Volume Slice Slider (`0..N-1`):** Step through every B-scan (slider, `◀`/`▶`, arrow keys, or mouse wheel) with `ILM` (emerald) and `BM/RPE` (coral) contour overlays, optional anatomical aspect ratio, and side-by-side **Fundus (SLO)** preview.
@@ -52,7 +56,7 @@ In addition to extracting anatomically scaled B-scans and SLO fundus images from
   - **X-Linked Thickness Profile Plot:** Pixel-for-pixel horizontally locked thickness curve (`µm` vs. `px`) directly beneath the B-scan showing the full slice profile, mean reference line, sectors, and sliding window.
 - **Automatic Segmentation Quality & Anomaly Flagging:** Flags slices where automatic HEYEX segmentation fails on thin/noisy rodent retinas (`UNSEGMENTED`, `LOW_COVERAGE`, `OUT_OF_RANGE`, `INVERTED`) with configurable physiological thresholds (`Settings`) and one-click exclusion from volume averages.
 - **Clean Tabular CSV, Multi-Sheet Excel (`.xlsx`), Image & Batch Export:**
-  - Exports rectangular UTF-8-BOM CSV files (`_summary.csv`, `_slices_sectors.csv`, and `_custom_rois.csv`) or a single formatted 3-sheet Excel workbook (`Volume_Summary`, `Slices_and_Sectors`, `Custom_ROIs`) containing full animal/patient metadata.
+  - Exports rectangular UTF-8-BOM CSV files (`_summary.csv`, `_slices_sectors.csv`, `_custom_rois.csv`, and `_longitudinal.csv`) or a single formatted 3-sheet Excel workbook (`Volume_Summary`, `Slices_and_Sectors`, `Custom_ROIs`) containing full animal/patient metadata.
   - Preserves calibrated **PNG** slices, **multi-page TIFF** stacks, **Fundus PNG**, and **Annotated B-Scan + Profile PNG** export, plus a dedicated **Batch Processing** tab supporting both `.e2e` folders and read-only HEYEX `patients/` directories.
 - **Light & Dark Themes:** Live theme switcher (`T`) with adaptive vector SVGs (OCToPy emblem & UMH · nBio institutional banner) and automatic `QSettings` persistence.
 
@@ -69,7 +73,7 @@ In addition to extracting anatomically scaled B-scans and SLO fundus images from
   <img src="https://img.shields.io/badge/OpenCV%20Headless-Scaling%20%26%20Overlays-5C3EE8?style=for-the-badge&logo=opencv&logoColor=white" alt="OpenCV Headless" />
   <img src="https://img.shields.io/badge/OpenPyXL-Multi--Sheet%20.xlsx-1D6F42?style=for-the-badge" alt="OpenPyXL" />
   <img src="https://img.shields.io/badge/SQLite-Local%20NAS%20Cache-003B57?style=for-the-badge&logo=sqlite&logoColor=white" alt="SQLite" />
-  <img src="https://img.shields.io/badge/pytest-35%20Tests-0A9EDC?style=for-the-badge&logo=pytest&logoColor=white" alt="pytest" />
+  <img src="https://img.shields.io/badge/pytest-39%20Tests-0A9EDC?style=for-the-badge&logo=pytest&logoColor=white" alt="pytest" />
   <img src="https://img.shields.io/badge/Ruff-Linter-D7FF64?style=for-the-badge&logo=ruff&logoColor=1E293B" alt="Ruff" />
 </p>
 
@@ -89,10 +93,10 @@ flowchart TB
     subgraph CORE["Core Engine — src/octopy/core/ (Pure Python & NumPy)"]
         direction TB
         HB["heyex_binary.py — Canonical .pdb/.edb/.sdb Parser (Single-Read SMB Safe)"]
-        NI["nas_index.py — Progressive Scanner + Local SQLite Cache (Zero NAS Writes)"]
+        NI["nas_index.py — Date-Filtered Scanner + Local SQLite Cache (Zero NAS Writes)"]
         ER["e2e_reader.py — Multi-Volume .e2e Loader (oct-converter)"]
-        AN["analysis.py — Axial Thickness (µm), N Sectors, Sliding Window, ROIs & Quality Flags"]
-        EX["exporters.py — UTF-8 CSVs, 3-Sheet .xlsx, PNG/TIFF/Fundus & Batch Runner"]
+        AN["analysis.py — Axial Thickness (µm), Sectors, ROIs, Quality Flags & Longitudinal Engine"]
+        EX["exporters.py — UTF-8 CSVs, Timeline CSV, 3-Sheet .xlsx, PNG/TIFF/Fundus & Batch"]
         HB --> NI
         NI --> AN
         ER --> AN
@@ -101,12 +105,14 @@ flowchart TB
 
     subgraph UI["Desktop Workstation — src/octopy/ui/ (PySide6 + PyQtGraph)"]
         direction TB
-        SB["sidebar.py — Virtualized Searchable NAS Table, .e2e List, Controls & Metadata"]
+        SB["sidebar.py — Date-Filtered NAS Table, Exam Dates, .e2e List, Controls & Metadata"]
+        LW["longitudinal_widget.py — Multi-Day OS/OD Line Chart with Active Timepoint Highlight"]
         VW["viewer.py — B-Scan ImageItem, ILM/BM Curves, Sectors, LinearRegionItem & X-Linked Profile"]
         MP["metrics_panel.py — KPI Cards, Sectors Table, Editable Custom ROIs & Export Bar"]
         BT["batch_tab.py — Multi-Format Batch Processor with Read-Only Output Safety Guard"]
         MW["main_window.py + themes.py — Light/Dark QSS, Vector SVGs, QSettings & Shortcuts"]
         SB --> MW
+        LW --> MW
         VW --> MW
         MP --> MW
         BT --> MW
@@ -122,18 +128,18 @@ flowchart TB
 
     class NAS,E2E src
     class HB,NI,ER,AN,EX core
-    class SB,VW,MP,BT,MW ui
+    class SB,LW,VW,MP,BT,MW ui
 ```
 
 | Layer | Module(s) | Responsibility |
 | --- | --- | --- |
-| **Domain Models** | `src/octopy/core/models.py` | Typed dataclasses (`PatientMetadata`, `SeriesSummary`, `ContourSet`, `OCTSeriesData`, `CustomROI`, `VolumeAnalysis`) |
-| **HEYEX NAS Engine** | `heyex_binary.py`, `nas_index.py` | Read-only `.pdb`/`.edb`/`.sdb` binary parser, canonical regex filter, local SQLite cache & lazy series join |
+| **Domain Models** | `src/octopy/core/models.py` | Typed dataclasses (`PatientMetadata`, `SeriesSummary`, `ContourSet`, `OCTSeriesData`, `CustomROI`, `VolumeAnalysis`, `LongitudinalPoint`) |
+| **HEYEX NAS Engine** | `heyex_binary.py`, `nas_index.py` | Read-only `.pdb`/`.edb`/`.sdb` binary parser, date-window pre-filter, local SQLite cache & lazy series join |
 | **E2E Reader** | `src/octopy/core/e2e_reader.py` | Multi-volume `.e2e` loader with embedded contours, fundus images, and scan positions |
-| **Thickness Engine** | `src/octopy/core/analysis.py` | Axial thickness (`µm`), `N` horizontal sectors, sliding-window stats, custom ROIs, anomaly flagging |
-| **Exporters & Batch** | `src/octopy/core/exporters.py` | Rectangular UTF-8-BOM CSVs, 3-sheet formatted `.xlsx`, PNG/TIFF/Fundus images, batch processor |
-| **Desktop UI** | `src/octopy/ui/*.py` | `PySide6` + `PyQtGraph` interactive workstation, Light/Dark QSS, 2× HiDPI vector SVG branding |
-| **Automated Tests** | `tests/test_*.py` | `ruff` + `pytest` + `pytest-qt` (**35 automated unit, read-only safety & headless UI tests**) |
+| **Thickness Engine** | `src/octopy/core/analysis.py` | Axial thickness (`µm`), `N` horizontal sectors, sliding-window stats, custom ROIs, anomaly flagging & instant `.edb` longitudinal timelines |
+| **Exporters & Batch** | `src/octopy/core/exporters.py` | Rectangular UTF-8-BOM CSVs (including longitudinal CSV), 3-sheet formatted `.xlsx`, PNG/TIFF/Fundus images, batch processor |
+| **Desktop UI** | `src/octopy/ui/*.py` | `PySide6` + `PyQtGraph` interactive workstation, longitudinal progression strip, Light/Dark QSS, 2× HiDPI vector SVG branding |
+| **Automated Tests** | `tests/test_*.py` | `ruff` + `pytest` + `pytest-qt` (**39 automated unit, read-only safety & headless UI tests**) |
 
 ---
 
@@ -210,9 +216,9 @@ python app.py Test_file.e2e
 ### 3. Connecting to a HEYEX NAS `patients/` Folder (Read-Only)
 
 1. Ensure your HEYEX NAS `patients` directory is mounted locally on your system (Windows, macOS, or Linux; mounting read-only at the OS level is recommended when available).
-2. Click **Connect NAS...** (`Ctrl+Shift+O`) in the left sidebar and select the `patients` folder.
-3. OCToPy indexes `*.pat/*.pdb` in the background (caching animal names locally so subsequent sessions open almost instantly).
-4. Search by animal name, ID, or `*.pat` folder, select an animal to list its `.sdb` series (`Segmented` / `Unsegmented` / `Fundus only`), and click any OCT series to open it interactively.
+2. Choose a **Period** window in the left sidebar (`Last 30 days` by default, or `Last 7 / 20 / 90 / 365 days`, `Custom days...`, or `All animals`) so only recent `*.pat` folders are scanned over the network.
+3. Click **Connect NAS...** (`Ctrl+Shift+O`) and select the `patients` folder. OCToPy pre-filters folders by modification date, reads `.pdb` metadata in parallel read-only mode, and caches results in a local SQLite database so subsequent sessions open almost instantly.
+4. Search by animal name, ID, date, or `*.pat` folder, select an animal to list its dated `.sdb` series (`Segmented` / `Unsegmented` / `Fundus only`), and click any OCT series to open it interactively. For animals scanned across **multiple days**, the **Longitudinal Progression** line chart appears automatically above the B-scan—highlighting the active timepoint and letting you click any point to jump directly to that visit.
 
 > **Read-Only NAS Guarantee:** OCToPy exclusively opens HEYEX database files with `open(..., "rb")`, closes handles immediately, stores its SQLite index cache strictly on the local PC, and blocks batch export if the destination overlaps the source folder.
 
@@ -227,6 +233,7 @@ Exporting measurements from the Interactive Analysis workspace or Batch tab prod
 | `*_summary.csv` / `Volume_Summary` | 1 row per OCT volume | Animal/patient metadata (`patient_name`, `patient_id`, `pat_folder`, `sex`, `dob`), exam metadata (`volume_id`, `laterality`, `acquisition_date`, `scaley_um_px`), `valid_slices`, `flagged_slices`, `volume_mean_um`, `volume_sd_um`, `volume_median_um`, `volume_min_um`, `volume_max_um`, and `sector_1_mean_um .. sector_N_mean_um` |
 | `*_slices_sectors.csv` / `Slices_and_Sectors` | 1 row per B-scan slice | Metadata identifiers + `slice_idx`, slice global stats (`mean_um`, `sd_um`, `median_um`, `min_um`, `max_um`, `valid_cols`, `valid_pct`), `quality_flag`, `quality_reason`, `included_in_summary`, and per-sector `sector_k_mean_um`, `sector_k_sd_um`, `sector_k_median_um` |
 | `*_custom_rois.csv` / `Custom_ROIs` | 1 row per pinned custom ROI | Metadata identifiers + `slice_idx`, `roi_name`, `x_start_px`, `x_end_px`, `x_start_pct`, `x_end_pct`, `mean_um`, `sd_um`, `median_um`, `min_um`, `max_um`, `valid_cols`, `valid_pct` |
+| `*_longitudinal.csv` | 1 row per timepoint / OCT series | Metadata identifiers + `volume_id`, `source_file`, `laterality`, `exam_date`, `day_offset`, `mean_um`, `sd_um`, `median_um`, `valid_slices`, `total_slices`, `segmented` |
 
 ---
 
@@ -256,7 +263,7 @@ Exporting measurements from the Interactive Analysis workspace or Batch tab prod
 pip install -e ".[dev]"
 
 # Lint
-ruff check src tests app.py
+ruff check src tests app.py build_script.py
 
 # Automated unit, read-only NAS safety & headless PySide6/PyQtGraph UI tests
 QT_QPA_PLATFORM=offscreen pytest -v
@@ -265,6 +272,13 @@ QT_QPA_PLATFORM=offscreen pytest -v
 ---
 
 ## Changelog
+
+### [2.1.0] — 2026-11-27
+
+#### Added
+- **Fast NAS Period Date-Range Pre-Filter & Parallel Cache:** Added a persisted `Period` selector in the HEYEX NAS browser (`Last 7 / 20 / 30 / 90 / 365 days`, `Custom days...`, or `All animals`; default 30 days) that filters `*.pat` folders using top-level directory `mtime` *before* touching subfolders, sorts newest-modified animals first, serves unchanged folders from local SQLite in zero SMB subfolder calls (with automatic schema migration), and reads cold folders concurrently via a bounded read-only worker pool.
+- **Interactive Longitudinal Multi-Day Progression Chart (`LongitudinalTimelineWidget`):** Automatically displays above the B-scan viewer for animals with OCT records across **≥ 2 distinct calendar days** (and hides automatically for single-day exams). Plots `OS (Left)` and `OD (Right)` retinal thickness trajectories (`Mean ± SD`) computed in milliseconds directly from `.edb` contours without loading `.sdb` pixel data, unmistakably highlights the currently open timepoint (`★`, vertical dashed cursor, and edge-safe callout badge), supports click-to-open timepoint navigation, collapses with one click, and exports to `*_longitudinal.csv`.
+- **Streamlined NAS Tables & Expanded Test Coverage:** Removed redundant `Folder` and `Series` columns from the NAS browser (retaining them in tooltips and search) so animal names and exam dates have maximum width (`Animal / Patient · Date` and `Date · Eye · Sl · Status`), plus 4 new automated test suites (`39` passing tests total) verifying date pre-filtering, zero-subfolder cache hits, `.edb`-only quick thickness parity with `analyze_volume`, longitudinal CSV round-trip, and headless UI behavior.
 
 ### [2.0.0] — 2026-11-27
 

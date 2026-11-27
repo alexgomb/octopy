@@ -149,3 +149,130 @@ def test_about_and_settings_dialogs(qtbot, tmp_path: Path) -> None:
     assert sec == 6
     assert win_pct == 20
     assert cfg.min_median_um <= cfg.max_median_um
+
+
+def test_nas_period_filter_persistence_and_longitudinal_widget(qtbot, tmp_path: Path) -> None:
+    from datetime import datetime
+
+    from octopy.core.models import LongitudinalPoint
+
+    settings_path = str(tmp_path / "nas_longitudinal.ini")
+    settings = QSettings(settings_path, QSettings.Format.IniFormat)
+    cache = NASIndexCache(tmp_path / "cache.sqlite3")
+    win = MainWindow(cache=cache, settings=settings)
+    qtbot.addWidget(win)
+    win.show()
+
+    # Default NAS period filter is 30 days & streamlined columns maximize animal name width
+    assert win.sidebar.active_days_limit() == 30
+    assert win.sidebar.spin_custom_days.isHidden()
+    assert win.sidebar.nas_model.COLUMNS == ("Animal / Patient", "Date")
+    assert win.sidebar.tree_nas_series.columnCount() == 4
+
+    # Switch to Last 20 days -> persisted to QSettings
+    idx_20 = win.sidebar.combo_nas_days.findData(20)
+    win.sidebar.combo_nas_days.setCurrentIndex(idx_20)
+    assert win.sidebar.active_days_limit() == 20
+    assert int(settings.value("nas/days_limit")) == 20
+
+    # Switch to Custom days... -> spin box becomes visible
+    idx_custom = win.sidebar.combo_nas_days.findData(-1)
+    win.sidebar.combo_nas_days.setCurrentIndex(idx_custom)
+    assert not win.sidebar.spin_custom_days.isHidden()
+    win.sidebar.spin_custom_days.setValue(45)
+    win.sidebar._on_days_filter_changed()
+    assert win.sidebar.active_days_limit() == 45
+    assert int(settings.value("nas/days_limit")) == 45
+
+    # Re-opening MainWindow restores custom 45-day window cleanly
+    win2 = MainWindow(cache=cache, settings=QSettings(settings_path, QSettings.Format.IniFormat))
+    qtbot.addWidget(win2)
+    assert win2.sidebar.active_days_limit() == 45
+    assert not win2.sidebar.spin_custom_days.isHidden()
+
+    # Switch to All animals -> active_days_limit is None and saved as 0
+    idx_all = win.sidebar.combo_nas_days.findData(0)
+    win.sidebar.combo_nas_days.setCurrentIndex(idx_all)
+    assert win.sidebar.active_days_limit() is None
+    assert int(settings.value("nas/days_limit")) == 0
+
+    # LongitudinalTimelineWidget: hidden initially & hidden for single-day animal
+    assert win.longitudinal_widget.isHidden()
+    patient = PatientMetadata(first_name="Demo", surname="C57BL6_Control_01", pat_folder="00000001.pat")
+    single_day = [
+        LongitudinalPoint(
+            volume_key="1_1_1",
+            source_label="00000001.sdb",
+            laterality="L",
+            exam_date=datetime(2026, 3, 1, 9, 0),
+            day_offset=0.0,
+            mean_um=210.0,
+            sd_um=5.0,
+            median_um=210.0,
+            valid_slices=5,
+            total_slices=5,
+            has_contours=True,
+        ),
+        LongitudinalPoint(
+            volume_key="1_1_2",
+            source_label="00000002.sdb",
+            laterality="R",
+            exam_date=datetime(2026, 3, 1, 10, 0),
+            day_offset=0.04,
+            mean_um=212.0,
+            sd_um=5.0,
+            median_um=212.0,
+            valid_slices=5,
+            total_slices=5,
+            has_contours=True,
+        ),
+    ]
+    win._on_patient_timeline_ready(patient, single_day)
+    assert win.longitudinal_widget.isHidden()
+
+    # Multi-day animal -> automatically shown and highlights loaded active series
+    multi_day = [
+        single_day[0],
+        LongitudinalPoint(
+            volume_key="1_2_1",
+            source_label="00000003.sdb",
+            laterality="L",
+            exam_date=datetime(2026, 3, 8, 9, 0),
+            day_offset=7.0,
+            mean_um=192.0,
+            sd_um=6.5,
+            median_um=191.0,
+            valid_slices=5,
+            total_slices=5,
+            has_contours=True,
+        ),
+        LongitudinalPoint(
+            volume_key="1_3_1",
+            source_label="00000004.sdb",
+            laterality="R",
+            exam_date=datetime(2026, 3, 15, 9, 0),
+            day_offset=14.0,
+            mean_um=178.0,
+            sd_um=7.0,
+            median_um=178.0,
+            valid_slices=5,
+            total_slices=5,
+            has_contours=True,
+        ),
+    ]
+    win._on_patient_timeline_ready(patient, multi_day)
+    assert not win.longitudinal_widget.isHidden()
+    assert "3 days" in win.longitudinal_widget.lbl_title.text()
+
+    series = _build_synthetic_series()  # volume_key="1_1_1", pat_folder="00000001.pat"
+    win.load_series(series)
+    assert win.longitudinal_widget._active_volume_key == "1_1_1"
+
+    # Toggle collapse and theme smoothly
+    win.longitudinal_widget._toggle_collapse()
+    assert win.longitudinal_widget.plot.isHidden()
+    win.longitudinal_widget._toggle_collapse()
+    assert not win.longitudinal_widget.plot.isHidden()
+    win.toggle_theme()
+    assert win.longitudinal_widget._theme == "dark"
+

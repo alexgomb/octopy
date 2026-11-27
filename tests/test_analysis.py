@@ -148,3 +148,141 @@ def test_analyze_volume_excludes_flagged_and_computes_custom_rois() -> None:
     )
     assert an_incl.included_slices == 3
     assert an_incl.mean_um > 400.0
+
+
+def test_quick_thickness_matches_analyze_volume_and_longitudinal_timeline() -> None:
+    from datetime import datetime
+    from pathlib import Path
+
+    from octopy.core.analysis import (
+        build_longitudinal_timeline,
+        build_longitudinal_timeline_from_series,
+        compute_series_quick_thickness,
+        has_multiple_days,
+    )
+    from octopy.core.heyex_binary import EDBStudyData
+
+    w = 200
+    ilm0, bm0 = np.full(w, 80.0, dtype=np.float32), np.full(w, 130.0, dtype=np.float32)  # 200 um
+    ilm1, bm1 = np.full(w, 80.0, dtype=np.float32), np.full(w, 125.0, dtype=np.float32)  # 180 um
+    ilm2, bm2 = np.full(w, 50.0, dtype=np.float32), np.full(w, 275.0, dtype=np.float32)  # 900 um flagged
+
+    edb_path = Path("/fake/00000010.edb")
+    edb = EDBStudyData(
+        edb_path=edb_path,
+        contours={
+            "v_day0": {0: {0: ilm0, 1: ilm1, 2: ilm2}, 1: {0: bm0, 1: bm1, 2: bm2}},
+            "v_day7": {0: {0: ilm1}, 1: {0: bm1}},
+            "v_day14": {0: {0: np.full(w, 80.0, dtype=np.float32)}, 1: {0: np.full(w, 120.0, dtype=np.float32)}},
+        },
+    )
+
+    sm_day0 = SeriesSummary(
+        volume_key="v_day0",
+        laterality="L",
+        num_slices=3,
+        width=w,
+        height=300,
+        scaley_mm=0.004,
+        acquisition_date=datetime(2026, 3, 1, 9, 0),
+        has_oct=True,
+        has_contours=True,
+        edb_path=edb_path,
+        source_label="00000001.sdb",
+    )
+    sm_day7 = SeriesSummary(
+        volume_key="v_day7",
+        laterality="L",
+        num_slices=1,
+        width=w,
+        height=300,
+        scaley_mm=0.004,
+        acquisition_date=datetime(2026, 3, 8, 10, 0),
+        has_oct=True,
+        has_contours=True,
+        edb_path=edb_path,
+        source_label="00000002.sdb",
+    )
+    sm_day14_od = SeriesSummary(
+        volume_key="v_day14",
+        laterality="R",
+        num_slices=1,
+        width=w,
+        height=300,
+        scaley_mm=0.004,
+        acquisition_date=datetime(2026, 3, 15, 11, 0),
+        has_oct=True,
+        has_contours=True,
+        edb_path=edb_path,
+        source_label="00000003.sdb",
+    )
+    sm_unseg = SeriesSummary(
+        volume_key="v_unseg",
+        laterality="L",
+        num_slices=1,
+        width=w,
+        height=300,
+        scaley_mm=0.004,
+        acquisition_date=datetime(2026, 3, 22, 11, 0),
+        has_oct=True,
+        has_contours=False,
+        edb_path=edb_path,
+        source_label="00000004.sdb",
+    )
+
+    # Parity check: quick thickness (no .sdb load) matches full analyze_volume 1:1
+    full_series = _make_series([ilm0, ilm1, ilm2], [bm0, bm1, bm2], width=w, scaley_mm=0.004)
+    for excl in (True, False):
+        cfg = QualityThresholds(exclude_flagged_from_summary=excl)
+        an = analyze_volume(full_series, thresholds=cfg)
+        q_mean, q_sd, q_med, q_valid = compute_series_quick_thickness(edb, sm_day0, thresholds=cfg)
+        assert pytest.approx(q_mean, rel=1e-5) == an.mean_um
+        assert pytest.approx(q_sd, rel=1e-5) == an.sd_um
+        assert pytest.approx(q_med, rel=1e-5) == an.median_um
+        assert q_valid == an.valid_slices
+
+    # Longitudinal timeline ordering, day offsets, and unsegmented NaN point
+    pts = build_longitudinal_timeline(
+        [sm_day14_od, sm_unseg, sm_day0, sm_day7],
+        {edb_path: edb},
+    )
+    assert len(pts) == 4
+    assert [p.volume_key for p in pts] == ["v_day0", "v_day7", "v_day14", "v_unseg"]
+    assert pytest.approx(pts[0].day_offset, abs=0.01) == 0.0
+    assert pytest.approx(pts[1].day_offset, abs=0.1) == 7.04
+    assert pytest.approx(pts[0].mean_um) == 190.0
+    assert pytest.approx(pts[1].mean_um) == 180.0
+    assert pytest.approx(pts[2].mean_um) == 160.0
+    assert math.isnan(pts[3].mean_um)
+    assert has_multiple_days(pts) is True
+
+    # Multiple scans on the SAME calendar day -> has_multiple_days is False
+    same_day_2 = SeriesSummary(
+        volume_key="v_day0_pm",
+        laterality="R",
+        num_slices=1,
+        width=w,
+        height=300,
+        scaley_mm=0.004,
+        acquisition_date=datetime(2026, 3, 1, 16, 30),
+        has_oct=True,
+        has_contours=True,
+        edb_path=edb_path,
+        source_label="00000005.sdb",
+    )
+    pts_same = build_longitudinal_timeline([sm_day0, same_day_2], {edb_path: edb})
+    assert has_multiple_days(pts_same) is False
+
+    # Standalone series helper (for multi-day .e2e volumes)
+    s_d0 = _make_series([ilm0], [bm0], width=w, scaley_mm=0.004)
+    s_d0.summary.acquisition_date = datetime(2026, 4, 1, 9, 0)
+    s_d0.summary.volume_key = "e2e_d0"
+    s_d10 = _make_series([ilm1], [bm1], width=w, scaley_mm=0.004)
+    s_d10.summary.acquisition_date = datetime(2026, 4, 11, 9, 0)
+    s_d10.summary.volume_key = "e2e_d10"
+    e2e_pts = build_longitudinal_timeline_from_series([s_d10, s_d0])
+    assert [p.volume_key for p in e2e_pts] == ["e2e_d0", "e2e_d10"]
+    assert has_multiple_days(e2e_pts) is True
+    assert pytest.approx(e2e_pts[0].mean_um) == 200.0
+    assert pytest.approx(e2e_pts[1].mean_um) == 180.0
+
