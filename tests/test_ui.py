@@ -133,8 +133,10 @@ def test_about_and_settings_dialogs(qtbot, tmp_path: Path) -> None:
     for theme in ("light", "dark"):
         about = AboutDialog(theme=theme)
         qtbot.addWidget(about)
-        assert about.github_btn.text().strip().endswith("@alexgomb")
-        assert about.linkedin_btn.text().strip().endswith("Alejandro Gombau")
+        assert about.github_btn.text().strip() == "GitHub"
+        assert about.linkedin_btn.text().strip() == "LinkedIn"
+        assert "github.com/alexgomb" in about.github_btn.toolTip()
+        assert "linkedin.com" in about.linkedin_btn.toolTip()
 
     dlg = SettingsDialog(
         thresholds=MainWindow(cache=cache)._thresholds,
