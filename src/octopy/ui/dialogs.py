@@ -23,13 +23,11 @@ from PySide6.QtWidgets import (
 from octopy import (
     APP_NAME,
     APP_SUBTITLE,
-    AUTHOR_EMAIL,
     AUTHOR_GITHUB_URL,
     AUTHOR_LINKEDIN_URL,
     INSTITUTION_NAME,
     INSTITUTION_URL,
     REPO_URL,
-    __author__,
     __license__,
     __version__,
 )
@@ -218,7 +216,6 @@ class AboutDialog(QDialog):
 
         info_form = QFormLayout()
         info_form.setVerticalSpacing(5)
-        info_form.addRow("Author:", QLabel(f"<b>{__author__}</b>"))
 
         group_lbl = QLabel(INSTITUTION_NAME)
         group_lbl.setWordWrap(True)
@@ -231,12 +228,6 @@ class AboutDialog(QDialog):
         web_lbl.setOpenExternalLinks(True)
         info_form.addRow("Website:", web_lbl)
 
-        email_lbl = QLabel(
-            f"<a href='mailto:{AUTHOR_EMAIL}' style='color:{link_color};'>{AUTHOR_EMAIL}</a>"
-        )
-        email_lbl.setOpenExternalLinks(True)
-        info_form.addRow("Email:", email_lbl)
-
         info_form.addRow("Version:", QLabel(f"v{__version__}"))
         info_form.addRow("License:", QLabel(__license__))
 
@@ -245,7 +236,7 @@ class AboutDialog(QDialog):
         info_form.addRow("Repository:", repo_lbl)
         layout.addLayout(info_form)
 
-        # Author social links (GitHub & LinkedIn) with crisp vector icons
+        # Social links (GitHub & LinkedIn) with crisp vector icons
         social_row = QHBoxLayout()
         social_row.setSpacing(10)
         pill_bg = "#1E293B" if is_dark else "#F8FAFC"
@@ -255,7 +246,7 @@ class AboutDialog(QDialog):
         pill_hover_li = "#0C4A6E" if is_dark else "#EBF5FF"
         pill_border_li = "#38BDF8" if is_dark else "#0A66C2"
 
-        self.github_btn = QPushButton("  GitHub · @alexgomb")
+        self.github_btn = QPushButton("  GitHub")
         self.github_btn.setObjectName("AboutGitHubButton")
         self.github_btn.setIcon(create_social_icon("github", size=17, dark_mode=is_dark))
         self.github_btn.setIconSize(QSize(17, 17))
@@ -269,7 +260,7 @@ class AboutDialog(QDialog):
         )
         self.github_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(AUTHOR_GITHUB_URL)))
 
-        self.linkedin_btn = QPushButton("  LinkedIn · Alejandro Gombau")
+        self.linkedin_btn = QPushButton("  LinkedIn")
         self.linkedin_btn.setObjectName("AboutLinkedInButton")
         self.linkedin_btn.setIcon(create_social_icon("linkedin", size=17, dark_mode=is_dark))
         self.linkedin_btn.setIconSize(QSize(17, 17))
