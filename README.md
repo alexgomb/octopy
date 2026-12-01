@@ -21,7 +21,8 @@
 **Heidelberg Spectralis OCT & HEYEX NAS retinal thickness analyzer and batch exporter — built for cross-platform preclinical and clinical vision-science workflows.**
 
 <p>
-  <a href="https://github.com/alexgomb/octopy/releases"><img src="https://img.shields.io/badge/Version-v2.1.0-0F766E?style=for-the-badge" alt="Version v2.1.0" /></a>
+  <a href="https://github.com/alexgomb/octopy/releases"><img src="https://img.shields.io/badge/Version-v2.1.1-0F766E?style=for-the-badge" alt="Version v2.1.1" /></a>
+  <a href="https://doi.org/10.5281/zenodo.24720439"><img src="https://img.shields.io/badge/DOI-10.5281%2Fzenodo.24720439-1D4ED8?style=for-the-badge&logo=zenodo&logoColor=white" alt="Zenodo DOI 10.5281/zenodo.24720439" /></a>
   <a href="https://github.com/alexgomb/octopy/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-Linux%20%7C%20Windows%20%7C%20macOS-2563EB?style=for-the-badge&logo=githubactions&logoColor=white" alt="CI Workflows" /></a>
   <a href="https://github.com/alexgomb/octopy/actions/workflows/release-windows.yml"><img src="https://img.shields.io/badge/Windows-.exe%20Build-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows Executables" /></a>
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
@@ -293,8 +294,14 @@ QT_QPA_PLATFORM=offscreen pytest -v
 
 ---
 
-## Contributors & License
+## Citation
 
-- **Author:** Alejandro Gombau García ([GitHub](https://github.com/alexgomb) · [LinkedIn](https://www.linkedin.com/in/alejandro-gombau/)) · Grupo nBio, Instituto de Bioingeniería, Universidad Miguel Hernández (`http://nbio.umh.es`)
-- **Contributors:** [Gemini](https://github.com/gemini-code-assist) (`@gemini-code-assist`) & [Antigravity](https://github.com/apps/antigravity-for-github)
+If you use **OCToPy** in your research, please cite the archived Zenodo release using the DOI [`10.5281/zenodo.24720439`](https://doi.org/10.5281/zenodo.24720439) or GitHub's **"Cite this repository"** button (powered by [`CITATION.cff`](CITATION.cff)).
+
+---
+
+## Research Group, Contributors & License
+
+- **Research Group:** Grupo nBio, Instituto de Bioingeniería, Universidad Miguel Hernández (`http://nbio.umh.es`) · [GitHub](https://github.com/alexgomb) · [LinkedIn](https://www.linkedin.com/in/alejandro-gombau/)
+- **AI-Assisted Development:** [Gemini](https://github.com/gemini-code-assist) (`@gemini-code-assist`) & [Antigravity](https://github.com/apps/antigravity-for-github)
 - **License:** [MIT License](LICENSE)
