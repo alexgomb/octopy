@@ -1,0 +1,38 @@
+cff-version: 1.2.0
+title: "OCToPy: Heidelberg Spectralis OCT & HEYEX Retinal Thickness Analyzer"
+message: "If you use OCToPy in your research, please cite it using the metadata from this file."
+type: software
+version: "2.1.1"
+date-released: "2026-12-01"
+license: MIT
+repository-code: "https://github.com/alexgomb/octopy"
+url: "https://github.com/alexgomb/octopy"
+abstract: >-
+  OCToPy is an open-source Python desktop workstation for reading, visualizing,
+  quantifying, and exporting Heidelberg Spectralis Optical Coherence Tomography (OCT)
+  volumes from standalone .e2e files and read-only HEYEX network databases
+  (*.pat / .pdb / .edb / .sdb). It computes full-slice, sector-based, and custom ROI
+  retinal thickness strictly from native Heidelberg ILM/BM segmentation (~700 axial
+  measurements per B-scan), eliminating inter-observer variability and increasing the
+  scalability of longitudinal OCT measurements in preclinical and clinical vision-science
+  studies.
+keywords:
+  - Optical Coherence Tomography
+  - OCT
+  - Heidelberg Spectralis
+  - HEYEX
+  - retinal thickness
+  - preclinical research
+  - vision science
+  - ophthalmology
+  - Python
+  - PySide6
+authors:
+  - family-names: "Gombau García"
+    given-names: "Alejandro"
+    orcid: "https://orcid.org/0009-0007-7010-1893"
+    affiliation: "nBio Research Group, Institute of Bioengineering, Universidad Miguel Hernández de Elche"
+  - family-names: "Fernández"
+    given-names: "Eduardo"
+    orcid: "https://orcid.org/0000-0002-7052-6011"
+    affiliation: "nBio Research Group, Institute of Bioengineering, Universidad Miguel Hernández de Elche"
