@@ -3,6 +3,7 @@ title: "OCToPy: Heidelberg Spectralis OCT & HEYEX Retinal Thickness Analyzer"
 message: "If you use OCToPy in your research, please cite it using the metadata from this file."
 type: software
 version: "2.1.1"
+doi: "10.5281/zenodo.24720439"
 date-released: "2026-12-01"
 license: MIT
 repository-code: "https://github.com/alexgomb/octopy"
