@@ -4,7 +4,7 @@ from __future__ import annotations
 
 APP_NAME = "OCToPy"
 APP_SUBTITLE = "Heidelberg Spectralis OCT & HEYEX Retinal Thickness Analyzer"
-__version__ = "2.1.0"
+__version__ = "2.1.1"
 __author__ = "Alejandro Gombau García"
 __license__ = "MIT License"
 AUTHOR_EMAIL = "alex.gombau96@gmail.com"
