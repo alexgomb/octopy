@@ -25,6 +25,7 @@
   <a href="https://doi.org/10.5281/zenodo.24720439"><img src="https://img.shields.io/badge/DOI-10.5281%2Fzenodo.24720439-1D4ED8?style=for-the-badge&logo=zenodo&logoColor=white" alt="Zenodo DOI 10.5281/zenodo.24720439" /></a>
   <a href="https://github.com/alexgomb/octopy/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-Linux%20%7C%20Windows%20%7C%20macOS-2563EB?style=for-the-badge&logo=githubactions&logoColor=white" alt="CI Workflows" /></a>
   <a href="https://github.com/alexgomb/octopy/actions/workflows/release-windows.yml"><img src="https://img.shields.io/badge/Windows-.exe%20Build-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows Executables" /></a>
+  <a href="https://github.com/alexgomb/octopy/actions/workflows/release-macos.yml"><img src="https://img.shields.io/badge/macOS-.dmg%20Build-111827?style=for-the-badge&logo=apple&logoColor=white" alt="macOS App Bundle" /></a>
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/HEYEX%20NAS-Read--Only%20Safe-166534?style=for-the-badge" alt="HEYEX NAS Read-Only Safe" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=for-the-badge&logo=open-source-initiative&logoColor=white" alt="MIT License" /></a>
@@ -162,19 +163,29 @@ flowchart TB
 
 ---
 
-## Windows Executables (No Python Required)
+## Prebuilt Installers — Windows & macOS (No Python Required)
 
-Prebuilt Windows 10/11 executables are generated automatically via **GitHub Actions** (`Build Windows Executables`) and published on **[GitHub Releases](https://github.com/alexgomb/octopy/releases)** (and as workflow artifacts on every manual build):
+Prebuilt standalone packages are built automatically via **GitHub Actions** (`Build Windows Executables` & `Build macOS App (.dmg)`) and published on **[GitHub Releases](https://github.com/alexgomb/octopy/releases)**:
 
+### Windows 10/11
 - **`OCToPy.exe` (`--onefile`):** Single portable executable — easiest to share; unpacks in a few seconds on launch.
 - **`OCToPy-Windows-portable.zip` (`--onedir`):** Unzip once and launch `OCToPy.exe` inside — faster startup (~1 s) and fewer antivirus false positives.
 
 > *First launch on Windows:* Because the executable is not signed with a commercial certificate, Windows SmartScreen may display *"Windows protected your PC"*. Click **More info → Run anyway** to launch.
 
-To compile locally on Windows/Linux/macOS using PyInstaller:
+### macOS (Apple Silicon M1–M4)
+- **`OCToPy-macOS-arm64.dmg`:** Open the disk image and drag **`OCToPy.app`** into your **Applications** folder — includes Python 3.12 and all dependencies bundled inside.
+
+> *First launch on macOS:* Because `OCToPy.app` is ad-hoc signed without a paid Apple Developer certificate, macOS Gatekeeper may block the initial launch. Open **System Settings → Privacy & Security → Open Anyway**, or run once in Terminal:
+> ```bash
+> xattr -cr /Applications/OCToPy.app
+> ```
+
+To compile locally using PyInstaller:
 ```bash
 pip install -e ".[dev]"
-python build_script.py --mode both   # or --mode onefile / --mode onedir
+python build_script.py --mode both    # Windows (--onefile + --onedir ZIP)
+python build_script.py --mode macos   # macOS (OCToPy.app + OCToPy-macOS-arm64.dmg)
 ```
 
 ---
