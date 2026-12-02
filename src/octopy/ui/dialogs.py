@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QPushButton,
     QSpinBox,
@@ -41,7 +42,7 @@ from octopy.ui.branding import (
 
 
 class SettingsDialog(QDialog):
-    """Configure physiological quality thresholds, default sector/window params, and local NAS cache."""
+    """Configure physiological quality thresholds, defaults, optional operator provenance, and local NAS cache."""
 
     def __init__(
         self,
@@ -49,6 +50,7 @@ class SettingsDialog(QDialog):
         default_sectors: int,
         default_window_pct: int,
         cache: NASIndexCache,
+        operator_id: str = "",
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -91,8 +93,8 @@ class SettingsDialog(QDialog):
         q_form.addRow("", self.chk_exclude)
         layout.addWidget(q_group)
 
-        # Measurement defaults group
-        m_group = QGroupBox("Default Measurement Parameters")
+        # Measurement defaults & optional provenance group
+        m_group = QGroupBox("Default Measurement Parameters & Provenance")
         m_form = QFormLayout(m_group)
         m_form.setSpacing(8)
 
@@ -106,6 +108,12 @@ class SettingsDialog(QDialog):
         self.spin_window.setSuffix(" %")
         self.spin_window.setValue(default_window_pct)
         m_form.addRow("Default sliding window width:", self.spin_window)
+
+        self.edit_operator_id = QLineEdit()
+        self.edit_operator_id.setPlaceholderText("Optional (e.g. initials or ORCID) — leave blank if unused")
+        self.edit_operator_id.setText(operator_id or "")
+        self.edit_operator_id.setClearButtonEnabled(True)
+        m_form.addRow("Operator ID (optional):", self.edit_operator_id)
         layout.addWidget(m_group)
 
         # Local NAS cache group
@@ -148,6 +156,7 @@ class SettingsDialog(QDialog):
         self.chk_exclude.setChecked(defaults.exclude_flagged_from_summary)
         self.spin_sectors.setValue(5)
         self.spin_window.setValue(15)
+        self.edit_operator_id.clear()
 
     def _on_clear_cache(self) -> None:
         self._cache.clear_root(None)
@@ -156,6 +165,9 @@ class SettingsDialog(QDialog):
             "Cache Cleared",
             "The local NAS metadata cache was cleared. Re-refresh the NAS folder to rebuild it.",
         )
+
+    def get_operator_id(self) -> str:
+        return self.edit_operator_id.text().strip()
 
     def get_values(self) -> tuple[QualityThresholds, int, int]:
         lo = min(self.spin_min_um.value(), self.spin_max_um.value())

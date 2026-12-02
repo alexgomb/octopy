@@ -76,15 +76,16 @@ def test_sanitize_filename_cross_platform() -> None:
 def test_csv_and_excel_round_trip(tmp_path: Path) -> None:
     _series, analysis = _sample_series_and_analysis()
     csv_paths = export_measurements_csv(analysis, tmp_path, "rd10_test")
-    assert len(csv_paths) == 3  # summary + slices_sectors + custom_rois
+    assert len(csv_paths) == 4  # summary + slices_sectors + custom_rois + custom_rois_by_slice
 
-    summary_csv, slices_csv, rois_csv = csv_paths
+    summary_csv, slices_csv, rois_csv, rois_by_slice_csv = csv_paths
     with open(summary_csv, encoding="utf-8-sig", newline="") as f:
         s_rows = list(csv.DictReader(f))
     assert len(s_rows) == 1
     assert s_rows[0]["patient_name"] == "rd10_Mouse_02, P45"
     assert s_rows[0]["pat_folder"] == "00000007.pat"
     assert s_rows[0]["laterality"] == "R"
+    assert s_rows[0]["segmentation_source"] == "heyex"
     assert float(s_rows[0]["volume_mean_um"]) == 200.0
     assert "sector_4_mean_um" in s_rows[0]
 
@@ -92,22 +93,37 @@ def test_csv_and_excel_round_trip(tmp_path: Path) -> None:
         sl_rows = list(csv.DictReader(f))
     assert len(sl_rows) == 3
     assert sl_rows[0]["quality_flag"] == "OK"
+    assert sl_rows[0]["slice_segmentation_source"] == "heyex"
     assert float(sl_rows[0]["sector_1_mean_um"]) == 200.0
 
     with open(rois_csv, encoding="utf-8-sig", newline="") as f:
         r_rows = list(csv.DictReader(f))
-    assert len(r_rows) == 1
+    assert len(r_rows) == 2  # 1 ROI row + 1 TOTAL summary row
+    assert r_rows[0]["row_type"] == "ROI"
     assert r_rows[0]["roi_name"] == "Lesion_Center"
     assert float(r_rows[0]["mean_um"]) == 200.0
+    assert r_rows[1]["row_type"] == "TOTAL"
+    assert float(r_rows[1]["mean_um"]) == 200.0
 
-    # Excel workbook with 3 formatted sheets
+    with open(rois_by_slice_csv, encoding="utf-8-sig", newline="") as f:
+        rsl_rows = list(csv.DictReader(f))
+    assert len(rsl_rows) == 1
+    assert rsl_rows[0]["roi_name"] == "Lesion_Center"
+
+    # Excel workbook with 4 formatted sheets
     xlsx_path = export_measurements_xlsx(analysis, tmp_path / "report.xlsx")
     assert xlsx_path.is_file()
     wb = load_workbook(xlsx_path)
-    assert wb.sheetnames == ["Volume_Summary", "Slices_and_Sectors", "Custom_ROIs"]
+    assert wb.sheetnames == [
+        "Volume_Summary",
+        "Slices_and_Sectors",
+        "Custom_ROIs",
+        "Custom_ROIs_By_Slice",
+    ]
     assert wb["Volume_Summary"].max_row == 2
     assert wb["Slices_and_Sectors"].max_row == 4
-    assert wb["Custom_ROIs"].max_row == 2
+    assert wb["Custom_ROIs"].max_row == 3  # header + 1 ROI + TOTAL
+    assert wb["Custom_ROIs_By_Slice"].max_row == 2
 
 
 def test_csv_omits_custom_rois_file_when_none_pinned(tmp_path: Path) -> None:

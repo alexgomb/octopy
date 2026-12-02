@@ -353,28 +353,36 @@ class SidebarWidget(QWidget):
         self.chk_fundus.toggled.connect(lambda *_: self.controls_changed.emit())
         ctrl_grid.addWidget(self.chk_fundus, 2, 0)
 
+        self.chk_scan_lines = QCheckBox("SLO Scan Lines")
+        self.chk_scan_lines.setChecked(True)
+        self.chk_scan_lines.setToolTip(
+            "Overlay volume B-scan lines, active slice, sliding window & pinned ROIs on Fundus (SLO)"
+        )
+        self.chk_scan_lines.toggled.connect(lambda *_: self.controls_changed.emit())
+        ctrl_grid.addWidget(self.chk_scan_lines, 2, 1)
+
         self.chk_exclude_flagged = QCheckBox("Exclude Flagged")
         self.chk_exclude_flagged.setChecked(True)
         self.chk_exclude_flagged.setToolTip(
             "Exclude slices flagged as anomalous from volume summary averages"
         )
         self.chk_exclude_flagged.toggled.connect(lambda *_: self.controls_changed.emit())
-        ctrl_grid.addWidget(self.chk_exclude_flagged, 2, 1)
+        ctrl_grid.addWidget(self.chk_exclude_flagged, 3, 0, 1, 2)
 
-        ctrl_grid.addWidget(QLabel("Sectors (N):"), 3, 0)
+        ctrl_grid.addWidget(QLabel("Sectors (N):"), 4, 0)
         self.spin_sectors = QSpinBox()
         self.spin_sectors.setRange(2, 10)
         self.spin_sectors.setValue(5)
         self.spin_sectors.valueChanged.connect(lambda *_: self.controls_changed.emit())
-        ctrl_grid.addWidget(self.spin_sectors, 3, 1)
+        ctrl_grid.addWidget(self.spin_sectors, 4, 1)
 
-        ctrl_grid.addWidget(QLabel("Window Width (%):"), 4, 0)
+        ctrl_grid.addWidget(QLabel("Window Width (%):"), 5, 0)
         self.spin_window_pct = QSpinBox()
         self.spin_window_pct.setRange(5, 50)
         self.spin_window_pct.setSuffix(" %")
         self.spin_window_pct.setValue(15)
         self.spin_window_pct.valueChanged.connect(lambda *_: self.controls_changed.emit())
-        ctrl_grid.addWidget(self.spin_window_pct, 4, 1)
+        ctrl_grid.addWidget(self.spin_window_pct, 5, 1)
 
         self.info_tabs.addTab(ctrl_tab, "Display && Controls")
 
@@ -391,6 +399,7 @@ class SidebarWidget(QWidget):
         self.lbl_meta_date = QLabel("—")
         self.lbl_meta_dims = QLabel("—")
         self.lbl_meta_scale = QLabel("—")
+        self.lbl_meta_seg = QLabel("—")
 
         meta_form.addRow("Animal / Patient:", self.lbl_meta_name)
         meta_form.addRow("ID / Folder:", self.lbl_meta_id)
@@ -398,9 +407,10 @@ class SidebarWidget(QWidget):
         meta_form.addRow("Acquired:", self.lbl_meta_date)
         meta_form.addRow("Dimensions:", self.lbl_meta_dims)
         meta_form.addRow("Axial Scale (Z):", self.lbl_meta_scale)
+        meta_form.addRow("Segmentation:", self.lbl_meta_seg)
 
         self.info_tabs.addTab(meta_tab, "Metadata")
-        self.info_tabs.setMaximumHeight(198)
+        self.info_tabs.setMaximumHeight(222)
         outer.addWidget(self.info_tabs, stretch=0)
 
         # Institutional UMH · nBio Vector Banner Footer
@@ -606,6 +616,10 @@ class SidebarWidget(QWidget):
         self.lbl_app_logo.setPixmap(render_octopy_pixmap(38, dark_mode=dark_mode))
         self.lbl_umh_banner.setPixmap(render_umh_nbio_pixmap(width=230, dark_mode=dark_mode))
 
+    @property
+    def nas_root(self) -> Path | None:
+        return self._nas_root
+
     def update_metadata_card(self, series: OCTSeriesData | None) -> None:
         if series is None:
             for lbl in (
@@ -615,6 +629,7 @@ class SidebarWidget(QWidget):
                 self.lbl_meta_date,
                 self.lbl_meta_dims,
                 self.lbl_meta_scale,
+                self.lbl_meta_seg,
             ):
                 lbl.setText("—")
             return
@@ -628,6 +643,14 @@ class SidebarWidget(QWidget):
         self.lbl_meta_date.setText(s.acquisition_date_str or "—")
         self.lbl_meta_dims.setText(f"{s.width} × {s.height} px")
         self.lbl_meta_scale.setText(f"{series.scaley_um:.3f} µm/px")
+        cset = series.contours
+        if cset.modified_slices:
+            n_mod = len(cset.modified_slices)
+            self.lbl_meta_seg.setText(f"Manual corrected ({n_mod} sl)")
+        elif cset.has_valid_retinal_bounds():
+            self.lbl_meta_seg.setText("HEYEX original")
+        else:
+            self.lbl_meta_seg.setText("Unsegmented")
 
     # ------------------------------------------------------------------
     # NAS Connection & Fast Date-Filtered Background Indexing

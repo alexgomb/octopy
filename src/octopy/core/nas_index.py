@@ -295,12 +295,29 @@ def scan_patients_directory(
 
     for folder_name, pat_dir, pat_mtime_ns in matched_entries:
         cached = cached_map.get(folder_name)
+        pdb_fresh = False
         if (
             not force_refresh
             and cached is not None
             and pat_mtime_ns > 0
             and int(cached.get("pat_mtime_ns") or 0) == pat_mtime_ns
         ):
+            # On Windows NTFS / SMB, editing an existing .pdb in-place updates pdb_mtime_ns
+            # without bumping the parent *.pat directory mtime. Verify the cached .pdb stat.
+            pdb_fname = str(cached.get("pdb_filename") or "")
+            if pdb_fname:
+                try:
+                    st = (pat_dir / pdb_fname).stat()
+                    pdb_fresh = (
+                        int(st.st_mtime_ns) == int(cached.get("pdb_mtime_ns") or 0)
+                        and int(st.st_size) == int(cached.get("pdb_size") or 0)
+                    )
+                except OSError:
+                    pdb_fresh = False
+            else:
+                pdb_fresh = True
+
+        if pdb_fresh and cached is not None:
             fast_hits.append(_record_from_cache_row(pat_dir, cached, pat_mtime_ns=pat_mtime_ns))
         else:
             to_read.append((folder_name, pat_dir, pat_mtime_ns, cached))

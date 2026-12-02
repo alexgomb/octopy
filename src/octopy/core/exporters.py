@@ -6,13 +6,13 @@ import csv
 import math
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import cv2
 import numpy as np
 from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from PIL import Image
 
@@ -30,6 +30,55 @@ from octopy.core.nas_index import (
     load_series_from_summary,
     scan_patients_directory,
 )
+from octopy.core.safety import ReadOnlySafetyError, validate_output_path_outside_sources
+
+__all__ = [
+    "ReadOnlySafetyError",
+    "validate_output_path_outside_sources",
+    "sanitize_filename",
+    "normalize_slice_uint8",
+    "apply_scale",
+    "draw_scale_bar",
+    "draw_contours_on_slice",
+    "export_volume_images",
+    "build_summary_table",
+    "build_slices_sectors_table",
+    "build_custom_rois_table",
+    "build_custom_rois_by_slice_table",
+    "export_measurements_csv",
+    "export_measurements_xlsx",
+    "export_longitudinal_csv",
+    "process_batch",
+]
+
+
+def _collect_protected_roots_from_series(
+    series: OCTSeriesData, extra: Iterable[str | Path | None] = ()
+) -> list[Path]:
+    roots: list[Path] = [Path(r) for r in extra if r is not None and str(r).strip()]
+    if series.source_file_path is not None:
+        roots.append(series.source_file_path)
+    if series.summary.sdb_path is not None:
+        roots.append(series.summary.sdb_path)
+    if series.summary.edb_path is not None:
+        roots.append(series.summary.edb_path)
+    if series.patient.source_path:
+        roots.append(Path(series.patient.source_path))
+    return roots
+
+
+def _collect_protected_roots_from_analyses(
+    analyses: Iterable[VolumeAnalysis], extra: Iterable[str | Path | None] = ()
+) -> list[Path]:
+    roots: list[Path] = [Path(r) for r in extra if r is not None and str(r).strip()]
+    for a in analyses:
+        if a.summary.sdb_path is not None:
+            roots.append(a.summary.sdb_path)
+        if a.summary.edb_path is not None:
+            roots.append(a.summary.edb_path)
+        if a.patient.source_path:
+            roots.append(Path(a.patient.source_path))
+    return roots
 
 
 def sanitize_filename(name: str) -> str:
@@ -186,9 +235,13 @@ def export_volume_images(
     formats: list[str] | set[str],
     draw_contours: bool = False,
     apply_anatomical_scale: bool = True,
+    forbidden_roots: Iterable[str | Path | None] = (),
 ) -> list[Path]:
     """Export B-scans (PNG slices and/or multi-page TIFF) and optional Fundus PNG."""
-    out_dir = Path(output_dir)
+    protected = _collect_protected_roots_from_series(series, forbidden_roots)
+    out_dir = validate_output_path_outside_sources(
+        output_dir, forbidden_roots=protected, target_is_dir=True
+    )
     out_dir.mkdir(parents=True, exist_ok=True)
     safe_prefix = sanitize_filename(file_prefix)
     created: list[Path] = []
@@ -288,6 +341,10 @@ def build_summary_table(analyses: list[VolumeAnalysis]) -> tuple[list[str], list
         "flagged_slices",
         "included_slices",
         "exclude_flagged",
+        "segmentation_source",
+        "modified_slices_count",
+        "modified_slices",
+        "operator_id",
         "volume_mean_um",
         "volume_sd_um",
         "volume_median_um",
@@ -299,6 +356,7 @@ def build_summary_table(analyses: list[VolumeAnalysis]) -> tuple[list[str], list
 
     rows: list[list] = []
     for a in analyses:
+        mod_str = ",".join(str(s + 1) for s in sorted(a.modified_slices))
         row = _metadata_prefix_values(a) + [
             len(a.slices),
             a.summary.width,
@@ -307,6 +365,10 @@ def build_summary_table(analyses: list[VolumeAnalysis]) -> tuple[list[str], list
             a.flagged_slices,
             a.included_slices,
             "Yes" if a.thresholds.exclude_flagged_from_summary else "No",
+            a.segmentation_source,
+            len(a.modified_slices),
+            mod_str,
+            a.operator_id,
             _excel_num(a.mean_um),
             _excel_num(a.sd_um),
             _excel_num(a.median_um),
@@ -338,6 +400,7 @@ def build_slices_sectors_table(analyses: list[VolumeAnalysis]) -> tuple[list[str
         "quality_flag",
         "quality_reason",
         "included_in_summary",
+        "slice_segmentation_source",
     ]
     for k in range(1, max_sectors + 1):
         headers.extend(
@@ -363,6 +426,7 @@ def build_slices_sectors_table(analyses: list[VolumeAnalysis]) -> tuple[list[str
                 sl.quality_flag,
                 sl.quality_reason,
                 "Yes" if sl.included_in_summary else "No",
+                sl.segmentation_source,
             ]
             for k in range(max_sectors):
                 if k < len(sl.sectors):
@@ -381,9 +445,17 @@ def build_slices_sectors_table(analyses: list[VolumeAnalysis]) -> tuple[list[str
 
 
 def build_custom_rois_table(analyses: list[VolumeAnalysis]) -> tuple[list[str], list[list]]:
+    """Build logical Custom ROIs summary table plus a final TOTAL aggregate row across all ROIs."""
     headers = _metadata_prefix_headers() + [
-        "slice_idx",
+        "row_type",
+        "roi_id",
         "roi_name",
+        "roi_scope",
+        "slice_idx",
+        "slice_range",
+        "n_slices_total",
+        "n_slices_included",
+        "n_slices_flagged",
         "x_start_px",
         "x_end_px",
         "x_start_pct",
@@ -391,23 +463,48 @@ def build_custom_rois_table(analyses: list[VolumeAnalysis]) -> tuple[list[str], 
         "mean_um",
         "sd_um",
         "median_um",
+        "iqr_um",
         "min_um",
         "max_um",
         "valid_cols",
         "valid_pct",
+        "segmentation_source",
+        "operator_id",
     ]
     rows: list[list] = []
+    collected_means: list[float] = []
+    collected_sds: list[float] = []
+    collected_medians: list[float] = []
+    collected_iqrs: list[float] = []
+    collected_mins: list[float] = []
+    collected_maxes: list[float] = []
+    total_valid_cols = 0
+    total_all_cols = 0
+    total_slices_all = 0
+    total_slices_inc = 0
+    total_slices_flg = 0
+    last_analysis: VolumeAnalysis | None = None
+
     for a in analyses:
         prefix = _metadata_prefix_values(a)
+        n_vol = len(a.slices)
         for roi in a.custom_rois:
             st = roi.stats
             if st is None:
                 continue
+            last_analysis = a
             rows.append(
                 prefix
                 + [
-                    roi.slice_idx,
+                    "ROI",
+                    roi.roi_id,
                     roi.name,
+                    roi.scope,
+                    roi.slice_idx,
+                    roi.slice_range_label(n_vol),
+                    roi.n_slices_total,
+                    roi.n_slices_included,
+                    roi.n_slices_flagged,
                     st.x_start_px,
                     st.x_end_px,
                     st.x_start_pct,
@@ -415,12 +512,145 @@ def build_custom_rois_table(analyses: list[VolumeAnalysis]) -> tuple[list[str], 
                     _excel_num(st.mean_um),
                     _excel_num(st.sd_um),
                     _excel_num(st.median_um),
+                    _excel_num(st.iqr_um),
                     _excel_num(st.min_um),
                     _excel_num(st.max_um),
                     st.valid_cols,
                     round(st.valid_pct, 2),
+                    a.segmentation_source,
+                    a.operator_id,
                 ]
             )
+            total_slices_all += roi.n_slices_total
+            total_slices_inc += roi.n_slices_included
+            total_slices_flg += roi.n_slices_flagged
+            total_valid_cols += st.valid_cols
+            total_all_cols += st.total_cols
+            if not math.isnan(st.mean_um):
+                collected_means.append(st.mean_um)
+            if not math.isnan(st.sd_um):
+                collected_sds.append(st.sd_um)
+            if not math.isnan(st.median_um):
+                collected_medians.append(st.median_um)
+            if not math.isnan(st.iqr_um):
+                collected_iqrs.append(st.iqr_um)
+            if not math.isnan(st.min_um):
+                collected_mins.append(st.min_um)
+            if not math.isnan(st.max_um):
+                collected_maxes.append(st.max_um)
+
+    # Append pooled TOTAL summary row across all exported ROIs
+    if rows:
+        n_rois = len(rows)
+        tot_mean = float(np.mean(collected_means)) if collected_means else float("nan")
+        if len(collected_means) >= 2:
+            tot_sd = float(np.std(collected_means, ddof=0))
+        elif collected_sds:
+            tot_sd = float(collected_sds[0])
+        else:
+            tot_sd = float("nan")
+        tot_median = float(np.median(collected_medians)) if collected_medians else float("nan")
+        tot_iqr = float(np.mean(collected_iqrs)) if collected_iqrs else float("nan")
+        tot_min = float(np.min(collected_mins)) if collected_mins else float("nan")
+        tot_max = float(np.max(collected_maxes)) if collected_maxes else float("nan")
+        tot_cov = (100.0 * total_valid_cols / total_all_cols) if total_all_cols > 0 else 0.0
+
+        meta_prefix = (
+            _metadata_prefix_values(last_analysis)
+            if (len(analyses) == 1 and last_analysis is not None)
+            else ["TOTAL"] + [""] * (len(_metadata_prefix_headers()) - 1)
+        )
+        rows.append(
+            meta_prefix
+            + [
+                "TOTAL",
+                "TOTAL",
+                f"TOTAL ({n_rois} ROI{'s' if n_rois != 1 else ''})",
+                "all_rois",
+                None,
+                f"{n_rois} ROI(s)",
+                total_slices_all,
+                total_slices_inc,
+                total_slices_flg,
+                None,
+                None,
+                None,
+                None,
+                _excel_num(tot_mean),
+                _excel_num(tot_sd),
+                _excel_num(tot_median),
+                _excel_num(tot_iqr),
+                _excel_num(tot_min),
+                _excel_num(tot_max),
+                total_valid_cols,
+                round(tot_cov, 2),
+                last_analysis.segmentation_source if (len(analyses) == 1 and last_analysis) else "",
+                last_analysis.operator_id if (len(analyses) == 1 and last_analysis) else "",
+            ]
+        )
+
+    return headers, rows
+
+
+def build_custom_rois_by_slice_table(analyses: list[VolumeAnalysis]) -> tuple[list[str], list[list]]:
+    """Build slice-by-slice breakdown table for every pinned ROI (single, range, or volumetric)."""
+    headers = _metadata_prefix_headers() + [
+        "roi_id",
+        "roi_name",
+        "roi_scope",
+        "slice_idx",
+        "quality_flag",
+        "included_in_roi_summary",
+        "x_start_px",
+        "x_end_px",
+        "x_start_pct",
+        "x_end_pct",
+        "mean_um",
+        "sd_um",
+        "median_um",
+        "iqr_um",
+        "min_um",
+        "max_um",
+        "valid_cols",
+        "valid_pct",
+        "slice_segmentation_source",
+    ]
+    rows: list[list] = []
+    for a in analyses:
+        prefix = _metadata_prefix_values(a)
+        for roi in a.custom_rois:
+            if not roi.slice_stats:
+                continue
+            for s_idx in sorted(roi.slice_stats.keys()):
+                st = roi.slice_stats[s_idx]
+                sl = a.slices[s_idx] if 0 <= s_idx < len(a.slices) else None
+                qflag = sl.quality_flag if sl is not None else ""
+                inc = "Yes" if (sl is not None and sl.included_in_summary) else "No"
+                seg_src = sl.segmentation_source if sl is not None else a.segmentation_source
+                rows.append(
+                    prefix
+                    + [
+                        roi.roi_id,
+                        roi.name,
+                        roi.scope,
+                        s_idx,
+                        qflag,
+                        inc,
+                        st.x_start_px,
+                        st.x_end_px,
+                        st.x_start_pct,
+                        st.x_end_pct,
+                        _excel_num(st.mean_um),
+                        _excel_num(st.sd_um),
+                        _excel_num(st.median_um),
+                        _excel_num(st.iqr_um),
+                        _excel_num(st.min_um),
+                        _excel_num(st.max_um),
+                        st.valid_cols,
+                        round(st.valid_pct, 2),
+                        seg_src,
+                    ]
+                )
     return headers, rows
 
 
@@ -437,10 +667,14 @@ def export_measurements_csv(
     analyses: VolumeAnalysis | list[VolumeAnalysis],
     output_dir: str | Path,
     file_prefix: str,
+    forbidden_roots: Iterable[str | Path | None] = (),
 ) -> list[Path]:
-    """Export clean rectangular UTF-8-BOM CSV files (_summary, _slices_sectors, optional _custom_rois)."""
+    """Export clean rectangular UTF-8-BOM CSV files (_summary, _slices_sectors, optional _custom_rois & _custom_rois_by_slice)."""
     items = [analyses] if isinstance(analyses, VolumeAnalysis) else list(analyses)
-    out_dir = Path(output_dir)
+    protected = _collect_protected_roots_from_analyses(items, forbidden_roots)
+    out_dir = validate_output_path_outside_sources(
+        output_dir, forbidden_roots=protected, target_is_dir=True
+    )
     out_dir.mkdir(parents=True, exist_ok=True)
     safe = sanitize_filename(file_prefix)
     created: list[Path] = []
@@ -455,6 +689,12 @@ def export_measurements_csv(
     if roi_rows:
         created.append(_write_csv(out_dir / f"{safe}_custom_rois.csv", roi_headers, roi_rows))
 
+    roi_sl_headers, roi_sl_rows = build_custom_rois_by_slice_table(items)
+    if roi_sl_rows:
+        created.append(
+            _write_csv(out_dir / f"{safe}_custom_rois_by_slice.csv", roi_sl_headers, roi_sl_rows)
+        )
+
     return created
 
 
@@ -462,6 +702,11 @@ def _populate_worksheet(ws, headers: list[str], rows: list[list]) -> None:
     header_fill = PatternFill(start_color="1E3A5F", end_color="1E3A5F", fill_type="solid")
     header_font = Font(bold=True, color="FFFFFF", size=10)
     zebra_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+    total_fill = PatternFill(start_color="E2E8F0", end_color="E2E8F0", fill_type="solid")
+    total_font = Font(bold=True, color="0F172A", size=10)
+    total_border = Border(top=Side(style="medium", color="1E3A5F"))
+
+    row_type_col = headers.index("row_type") if "row_type" in headers else -1
 
     ws.append(headers)
     for col_idx in range(1, len(headers) + 1):
@@ -472,7 +717,14 @@ def _populate_worksheet(ws, headers: list[str], rows: list[list]) -> None:
 
     for r_idx, row in enumerate(rows, start=2):
         ws.append(row)
-        if r_idx % 2 == 1:
+        is_total = row_type_col >= 0 and row_type_col < len(row) and row[row_type_col] == "TOTAL"
+        if is_total:
+            for c_idx in range(1, len(headers) + 1):
+                c = ws.cell(row=r_idx, column=c_idx)
+                c.fill = total_fill
+                c.font = total_font
+                c.border = total_border
+        elif r_idx % 2 == 1:
             for c_idx in range(1, len(headers) + 1):
                 ws.cell(row=r_idx, column=c_idx).fill = zebra_fill
 
@@ -489,10 +741,12 @@ def _populate_worksheet(ws, headers: list[str], rows: list[list]) -> None:
 def export_measurements_xlsx(
     analyses: VolumeAnalysis | list[VolumeAnalysis],
     output_path: str | Path,
+    forbidden_roots: Iterable[str | Path | None] = (),
 ) -> Path:
     """Export a formatted multi-sheet Excel (.xlsx) workbook with Volume, Slice/Sector, and ROI tabs."""
     items = [analyses] if isinstance(analyses, VolumeAnalysis) else list(analyses)
-    target = Path(output_path)
+    protected = _collect_protected_roots_from_analyses(items, forbidden_roots)
+    target = validate_output_path_outside_sources(output_path, forbidden_roots=protected)
     target.parent.mkdir(parents=True, exist_ok=True)
 
     wb = Workbook()
@@ -509,6 +763,11 @@ def export_measurements_xlsx(
     roi_h, roi_r = build_custom_rois_table(items)
     _populate_worksheet(ws_roi, roi_h, roi_r)
 
+    roi_sl_h, roi_sl_r = build_custom_rois_by_slice_table(items)
+    if roi_sl_r:
+        ws_roi_sl = wb.create_sheet(title="Custom_ROIs_By_Slice")
+        _populate_worksheet(ws_roi_sl, roi_sl_h, roi_sl_r)
+
     wb.save(target)
     return target
 
@@ -517,9 +776,13 @@ def export_longitudinal_csv(
     patient: PatientMetadata,
     points: list[LongitudinalPoint],
     output_path: str | Path,
+    forbidden_roots: Iterable[str | Path | None] = (),
 ) -> Path:
     """Export an animal's longitudinal multi-day thickness progression to a UTF-8-BOM CSV."""
-    target = Path(output_path)
+    protected: list[Path] = [Path(r) for r in forbidden_roots if r is not None and str(r).strip()]
+    if patient.source_path:
+        protected.append(Path(patient.source_path))
+    target = validate_output_path_outside_sources(output_path, forbidden_roots=protected)
     target.parent.mkdir(parents=True, exist_ok=True)
     headers = [
         "patient_name",
@@ -580,10 +843,14 @@ def process_batch(
     progress_callback: Callable[[int, int], None] | None = None,
     log_callback: Callable[[str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
+    forbidden_roots: Iterable[str | Path | None] = (),
 ) -> list[VolumeAnalysis]:
     """Batch-process a folder of .e2e files or a read-only HEYEX patients/ folder."""
     src = Path(input_dir)
-    dst = Path(output_dir)
+    protected = [src, *[Path(r) for r in forbidden_roots if r is not None and str(r).strip()]]
+    dst = validate_output_path_outside_sources(
+        output_dir, forbidden_roots=protected, target_is_dir=True
+    )
     dst.mkdir(parents=True, exist_ok=True)
     fmts = {f.lower() for f in formats}
     img_fmts = fmts & {"png", "tiff", "fundus"}
@@ -642,9 +909,10 @@ def process_batch(
                             prefix,
                             img_fmts,
                             draw_contours=draw_contours_on_images,
+                            forbidden_roots=protected,
                         )
                     if "csv" in fmts:
-                        export_measurements_csv(analysis, sub_dir, prefix)
+                        export_measurements_csv(analysis, sub_dir, prefix, forbidden_roots=protected)
                     _log(
                         f"  Series {s.volume_key} ({s.laterality or '-'}, {s.num_slices} slices): "
                         f"mean={_fmt_num(analysis.mean_um)} µm | valid={analysis.valid_slices}/{len(analysis.slices)}"
@@ -681,9 +949,10 @@ def process_batch(
                             prefix,
                             img_fmts,
                             draw_contours=draw_contours_on_images,
+                            forbidden_roots=protected,
                         )
                     if "csv" in fmts:
-                        export_measurements_csv(analysis, sub_dir, prefix)
+                        export_measurements_csv(analysis, sub_dir, prefix, forbidden_roots=protected)
                     _log(
                         f"  Vol {v_idx} ({series_data.summary.laterality or '-'}, {series_data.num_slices} slices): "
                         f"mean={_fmt_num(analysis.mean_um)} µm | valid={analysis.valid_slices}/{len(analysis.slices)}"
@@ -696,10 +965,12 @@ def process_batch(
     # Write consolidated multi-volume CSV and/or Excel workbook at root of destination
     if all_analyses:
         if "csv" in fmts:
-            export_measurements_csv(all_analyses, dst, "batch_all_volumes")
+            export_measurements_csv(all_analyses, dst, "batch_all_volumes", forbidden_roots=protected)
             _log("\nSaved consolidated batch CSVs (batch_all_volumes_*.csv).")
         if "xlsx" in fmts:
-            xlsx_path = export_measurements_xlsx(all_analyses, dst / "batch_thickness_report.xlsx")
+            xlsx_path = export_measurements_xlsx(
+                all_analyses, dst / "batch_thickness_report.xlsx", forbidden_roots=protected
+            )
             _log(f"Saved consolidated Excel workbook: {xlsx_path.name}")
 
     _log("\nBatch processing finished.")
