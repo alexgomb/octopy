@@ -149,10 +149,19 @@ class MetricsPanelWidget(QWidget):
             shdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
         self.tables_tabs.addTab(self.tbl_sectors, "Sectors (Active Slice)")
 
-        # Custom ROIs table
-        self.tbl_rois = QTableWidget(0, 7)
+        # Custom ROIs table (single logical row per single-slice, range, or volumetric ROI)
+        self.tbl_rois = QTableWidget(0, 8)
         self.tbl_rois.setHorizontalHeaderLabels(
-            ["Slice", "ROI Name (double-click to edit)", "X Range (px / %)", "Mean ± SD", "Median (µm)", "Min–Max (µm)", "Action"]
+            [
+                "Scope",
+                "ROI Name (double-click to edit)",
+                "X Range (px / %)",
+                "Mean ± SD",
+                "Median (µm)",
+                "Min–Max (µm)",
+                "Slices",
+                "Action",
+            ]
         )
         self.tbl_rois.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.tbl_rois.setAlternatingRowColors(True)
@@ -166,6 +175,7 @@ class MetricsPanelWidget(QWidget):
         rhdr.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         rhdr.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         rhdr.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
+        rhdr.setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
         self.tbl_rois.itemChanged.connect(self._on_roi_item_changed)
         self.tbl_rois.cellClicked.connect(self._on_roi_cell_clicked)
         self.tables_tabs.addTab(self.tbl_rois, "Custom ROIs (0)")
@@ -188,13 +198,18 @@ class MetricsPanelWidget(QWidget):
             self.kpi_slice.set_metrics("—", "—")
             self.kpi_window.set_metrics("—", "—")
             self.tbl_sectors.setRowCount(0)
-            self._populate_rois([])
+            self._populate_rois([], num_slices=0)
             return
 
         self.set_export_enabled(True)
+        prov_note = (
+            f" · Manual ({len(analysis.modified_slices)} sl)"
+            if analysis.modified_slices
+            else ""
+        )
         self.kpi_volume.set_metrics(
             _fmt_mean_sd(analysis.mean_um, analysis.sd_um),
-            f"Med: {_fmt_um(analysis.median_um)} µm · Valid: {analysis.valid_slices}/{len(analysis.slices)}",
+            f"Med: {_fmt_um(analysis.median_um)} µm · Valid: {analysis.valid_slices}/{len(analysis.slices)}{prov_note}",
         )
 
         sl: SliceAnalysis = analysis.slices[max(0, min(len(analysis.slices) - 1, slice_idx))]
@@ -221,7 +236,7 @@ class MetricsPanelWidget(QWidget):
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 self.tbl_sectors.setItem(r, c, item)
 
-        self._populate_rois(analysis.custom_rois)
+        self._populate_rois(analysis.custom_rois, num_slices=len(analysis.slices))
 
     def update_window_stats(self, stats: RegionStats) -> None:
         self.kpi_window.set_metrics(
@@ -229,7 +244,7 @@ class MetricsPanelWidget(QWidget):
             f"Med: {_fmt_um(stats.median_um)} µm · {stats.x_start_pct:.0f}–{stats.x_end_pct:.0f}% ({stats.valid_pct:.0f}% valid)",
         )
 
-    def _populate_rois(self, rois: list[CustomROI]) -> None:
+    def _populate_rois(self, rois: list[CustomROI], num_slices: int = 0) -> None:
         self._rois = list(rois)
         self._populating_rois = True
         try:
@@ -239,9 +254,9 @@ class MetricsPanelWidget(QWidget):
             self.tbl_rois.setRowCount(len(rois))
             for r, roi in enumerate(rois):
                 st = roi.stats
-                it_sl = QTableWidgetItem(f"#{roi.slice_idx + 1}")
-                it_sl.setFlags(it_sl.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                it_sl.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                it_scope = QTableWidgetItem(roi.slice_range_label(num_slices or None))
+                it_scope.setFlags(it_scope.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                it_scope.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
 
                 it_name = QTableWidgetItem(roi.name)
                 it_name.setData(Qt.ItemDataRole.UserRole, roi.roi_id)
@@ -269,16 +284,29 @@ class MetricsPanelWidget(QWidget):
                 it_mm.setFlags(it_mm.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 it_mm.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
 
-                self.tbl_rois.setItem(r, 0, it_sl)
+                sl_txt = f"{roi.n_slices_included}/{roi.n_slices_total}"
+                if roi.n_slices_flagged > 0:
+                    sl_txt += "*"
+                it_sl_cnt = QTableWidgetItem(sl_txt)
+                it_sl_cnt.setFlags(it_sl_cnt.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                it_sl_cnt.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                if roi.n_slices_flagged > 0:
+                    it_sl_cnt.setToolTip(
+                        f"{roi.n_slices_included} included / {roi.n_slices_total} total "
+                        f"({roi.n_slices_flagged} flagged)"
+                    )
+
+                self.tbl_rois.setItem(r, 0, it_scope)
                 self.tbl_rois.setItem(r, 1, it_name)
                 self.tbl_rois.setItem(r, 2, it_rng)
                 self.tbl_rois.setItem(r, 3, it_mean)
                 self.tbl_rois.setItem(r, 4, it_med)
                 self.tbl_rois.setItem(r, 5, it_mm)
+                self.tbl_rois.setItem(r, 6, it_sl_cnt)
 
                 del_btn = QPushButton("Remove")
                 del_btn.clicked.connect(lambda _checked=False, rid=roi.roi_id: self.roi_deleted.emit(rid))
-                self.tbl_rois.setCellWidget(r, 6, del_btn)
+                self.tbl_rois.setCellWidget(r, 7, del_btn)
         finally:
             self._populating_rois = False
 
@@ -291,6 +319,6 @@ class MetricsPanelWidget(QWidget):
             self.roi_renamed.emit(str(roi_id), new_name)
 
     def _on_roi_cell_clicked(self, row: int, col: int) -> None:
-        if col == 6 or not (0 <= row < len(self._rois)):
+        if col == 7 or not (0 <= row < len(self._rois)):
             return
         self.roi_clicked.emit(self._rois[row])

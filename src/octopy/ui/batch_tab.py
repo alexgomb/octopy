@@ -240,20 +240,18 @@ class BatchTabWidget(QWidget):
             )
             return
 
-        # Safety guard: refuse to write inside the HEYEX source directory!
+        # Centralized read-only safety guard: block writing inside source, NAS, or any HEYEX folder!
         try:
-            src_resolved = self._input_dir.resolve()
-            dst_resolved = self._output_dir.resolve()
-            if dst_resolved == src_resolved or src_resolved in dst_resolved.parents:
-                QMessageBox.critical(
-                    self,
-                    "Read-Only Safety Guard",
-                    "The output folder cannot be the same as or inside the source directory.\n"
-                    "Please choose a separate destination folder.",
-                )
-                return
-        except OSError:
-            pass
+            from octopy.core.safety import ReadOnlySafetyError, validate_output_path_outside_sources
+
+            validate_output_path_outside_sources(
+                self._output_dir,
+                forbidden_roots=[self._input_dir],
+                target_is_dir=True,
+            )
+        except ReadOnlySafetyError as exc:
+            QMessageBox.critical(self, "Read-Only Safety Guard", str(exc))
+            return
 
         formats = self._selected_formats()
         if not formats:

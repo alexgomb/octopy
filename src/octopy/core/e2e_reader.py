@@ -112,14 +112,35 @@ def load_e2e_file(filepath: str | Path) -> list[OCTSeriesData]:
         study_id = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else None
         series_id = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else None
 
+        latest_pat = edb_like.latest_patient
         patient = PatientMetadata(
-            patient_db_id=pat_db_id,
+            patient_db_id=pat_db_id or (latest_pat.patient_db_id if latest_pat else None),
             pat_folder="",
-            first_name=str(getattr(vol, "first_name", "") or "").strip(),
-            surname=str(getattr(vol, "surname", "") or "").strip(),
-            patient_id=str(getattr(vol, "patient_id", "") or "").strip(),
-            sex=str(getattr(vol, "sex", "") or "").strip(),
-            dob=getattr(vol, "DOB", None),
+            first_name=(
+                latest_pat.first_name
+                if (latest_pat and latest_pat.first_name)
+                else str(getattr(vol, "first_name", "") or "").strip()
+            ),
+            surname=(
+                latest_pat.surname
+                if (latest_pat and latest_pat.surname)
+                else str(getattr(vol, "surname", "") or "").strip()
+            ),
+            patient_id=(
+                latest_pat.patient_id
+                if (latest_pat and latest_pat.patient_id)
+                else str(getattr(vol, "patient_id", "") or "").strip()
+            ),
+            sex=(
+                latest_pat.sex
+                if (latest_pat and latest_pat.sex)
+                else str(getattr(vol, "sex", "") or "").strip()
+            ),
+            dob=(
+                latest_pat.dob
+                if (latest_pat and latest_pat.dob is not None)
+                else getattr(vol, "DOB", None)
+            ),
             source_type="e2e",
             source_path=str(path),
         )
@@ -132,7 +153,11 @@ def load_e2e_file(filepath: str | Path) -> list[OCTSeriesData]:
         scaley_mm = float(pixel_spacing[1])
 
         contours, contour_ids = _extract_contours_from_oct_volume(vol, num_slices)
-        laterality = str(getattr(vol, "laterality", "") or "").strip().upper()
+        # Prefer chronologically resolved laterality (chunk 5 -> chunk 3 -> chunk 11) over oct-converter's chunk 11
+        laterality = (
+            edb_like.laterality.get(vkey, "")
+            or str(getattr(vol, "laterality", "") or "").strip().upper()
+        )
         acq_date = getattr(vol, "acquisition_date", None)
 
         # Match fundus image by volume_id prefix or index
@@ -183,6 +208,7 @@ def load_e2e_file(filepath: str | Path) -> list[OCTSeriesData]:
                 fundus_image=fundus_arr,
                 fundus_spacing=fundus_spacing,
                 bscan_positions=positions,
+                source_file_path=path,
             )
         )
 

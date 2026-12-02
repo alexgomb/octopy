@@ -54,7 +54,7 @@ class BScanMetaRecord:
 
 @dataclass
 class EDBStudyData:
-    """Aggregated metadata & contours extracted from a single canonical .edb file."""
+    """Aggregated metadata & contours extracted from a single canonical .edb (or .e2e) file."""
 
     edb_path: Path
     contours: dict[str, dict[int, dict[int, np.ndarray]]] = field(
@@ -64,6 +64,7 @@ class EDBStudyData:
         default_factory=lambda: defaultdict(dict)
     )
     laterality: dict[str, str] = field(default_factory=dict)
+    latest_patient: PatientMetadata | None = None
 
 
 @dataclass
@@ -132,7 +133,11 @@ def parse_heyex_birthdate(raw_value: int) -> date | str | None:
 
 
 def _read_directory_chunks(f) -> tuple[int, list[tuple[int, int, int, int, int, int, int]]]:
-    """Traverse HEYEX CMDb/MDbMDir directory chain in read-only stream.
+    """Traverse HEYEX CMDb/MDbMDir directory chain in read-only stream in chronological order.
+
+    Directory blocks are linked newest -> oldest via ``prev``; reversing the chain and
+    sorting by ``start`` offset guarantees appended updates (e.g. corrected OD/OS laterality,
+    updated patient demographics, or re-segmented contours) always supersede initial records.
 
     Returns:
         (byte_skip, entries) where each entry is
@@ -167,7 +172,7 @@ def _read_directory_chunks(f) -> tuple[int, list[tuple[int, int, int, int, int, 
         current = dchunk.prev
 
     entries: list[tuple[int, int, int, int, int, int, int]] = []
-    for pos in dir_stack:
+    for pos in reversed(dir_stack):
         f.seek(pos + byte_skip)
         raw_d = f.read(52)
         if len(raw_d) < 52:
@@ -190,6 +195,9 @@ def _read_directory_chunks(f) -> tuple[int, list[tuple[int, int, int, int, int, 
                         sub.type,
                     )
                 )
+
+    # Guarantee strict chronological append order (lowest -> highest file offset)
+    entries.sort(key=lambda item: item[0])
     return byte_skip, entries
 
 
@@ -201,8 +209,20 @@ def _clean_text(value: str | bytes | None) -> str:
     return value.replace("\x00", "").strip()
 
 
+def _parse_chunk_laterality_byte(raw: bytes, byte_offset: int) -> str:
+    """Decode ASCII 'L' / 'R' laterality stored in HEYEX chunk type 5 (offset 2) or 3 (offset 4)."""
+    if len(raw) <= byte_offset:
+        return ""
+    code = raw[byte_offset]
+    if code in (ord("L"), ord("l")):
+        return "L"
+    if code in (ord("R"), ord("r")):
+        return "R"
+    return ""
+
+
 def parse_pdb(pdb_path: Path, pat_folder: str = "") -> PatientMetadata:
-    """Parse patient/animal metadata from a HEYEX .pdb file in read-only mode."""
+    """Parse latest patient/animal metadata record from a HEYEX .pdb file in read-only mode."""
     meta = PatientMetadata(
         pat_folder=pat_folder or pdb_path.parent.name,
         source_type="heyex_nas",
@@ -229,13 +249,13 @@ def parse_pdb(pdb_path: Path, pat_folder: str = "") -> PatientMetadata:
                 if len(raw_pat) < 127:
                     continue
                 pdata = e2e_binary.patient_id_structure.parse(raw_pat)
+                # Entries are sorted chronologically; do NOT break so newer appended records win.
                 meta.patient_db_id = chunk.patient_db_id or pat_id or meta.patient_db_id
                 meta.first_name = _clean_text(pdata.first_name)
                 meta.surname = _clean_text(pdata.surname)
                 meta.patient_id = _clean_text(pdata.patient_id)
                 meta.sex = _clean_text(pdata.sex)
                 meta.dob = parse_heyex_birthdate(pdata.birthdate)
-                break
     except Exception:
         # Never fail indexing on a single corrupted/locked .pdb; keep folder fallback metadata.
         pass
@@ -244,13 +264,22 @@ def parse_pdb(pdb_path: Path, pat_folder: str = "") -> PatientMetadata:
 
 
 def parse_edb(edb_path: Path) -> EDBStudyData:
-    """Extract contours, B-scan metadata (scaley, positions, timestamps) and laterality from .edb."""
+    """Extract contours, B-scan metadata, latest patient record, and updated laterality from .edb/.e2e.
+
+    HEYEX stores initial series laterality in chunk 11, which is NOT rewritten when an operator
+    later corrects OD <-> OS; instead HEYEX appends updated chunk 5 (offset 2) and chunk 3
+    (offset 4) entries at higher file offsets. Reading all entries in chronological offset order
+    and prioritizing chunk 5 -> chunk 3 -> chunk 11 guarantees the corrected eye is always shown.
+    """
     result = EDBStudyData(edb_path=edb_path)
+    lat_from_c11: dict[str, str] = {}
+    lat_from_c3: dict[str, str] = {}
+    lat_from_c5: dict[str, str] = {}
     try:
         with open(edb_path, "rb") as f:
             byte_skip, entries = _read_directory_chunks(f)
             for start, _size, _pat, _study, _series, _slice, ctype in entries:
-                if ctype not in (11, 10004, 10019):
+                if ctype not in (3, 5, 9, 11, 10004, 10019):
                     continue
                 f.seek(start + byte_skip)
                 raw_chunk = f.read(60)
@@ -270,7 +299,7 @@ def parse_edb(edb_path: Path) -> EDBStudyData:
                         if len(buf) == cd.width * 4:
                             vals = np.frombuffer(buf, dtype=np.float32).copy()
                             vals[(vals < 1e-9) | (vals >= _FLOAT32_MAX * 0.99)] = np.nan
-                            # Only overwrite if valid data or not yet set
+                            # Chronological order: overwrite if valid data or not yet set
                             existing = result.contours[vkey][cd.id].get(slice_idx)
                             if existing is None or np.any(~np.isnan(vals)):
                                 result.contours[vkey][cd.id][slice_idx] = vals
@@ -296,9 +325,39 @@ def parse_edb(edb_path: Path) -> EDBStudyData:
                     lat = e2e_binary.lat_structure.parse(raw_lat)
                     lat_str = _clean_text(lat.laterality).upper()
                     if lat_str in ("L", "R"):
-                        result.laterality[vkey] = lat_str
+                        lat_from_c11[vkey] = lat_str
+                elif chunk.type == 5:
+                    lat_str = _parse_chunk_laterality_byte(f.read(4), 2)
+                    if lat_str:
+                        lat_from_c5[vkey] = lat_str
+                elif chunk.type == 3:
+                    lat_str = _parse_chunk_laterality_byte(f.read(6), 4)
+                    if lat_str:
+                        lat_from_c3[vkey] = lat_str
+                elif chunk.type == 9:
+                    raw_pat = f.read(127)
+                    if len(raw_pat) < 127:
+                        continue
+                    pdata = e2e_binary.patient_id_structure.parse(raw_pat)
+                    result.latest_patient = PatientMetadata(
+                        patient_db_id=chunk.patient_db_id or None,
+                        first_name=_clean_text(pdata.first_name),
+                        surname=_clean_text(pdata.surname),
+                        patient_id=_clean_text(pdata.patient_id),
+                        sex=_clean_text(pdata.sex),
+                        dob=parse_heyex_birthdate(pdata.birthdate),
+                        source_type="e2e",
+                        source_path=str(edb_path),
+                    )
     except Exception:
         pass
+
+    # Merge resolved lateralities: latest chunk 5 > latest chunk 3 > chunk 11
+    for vk in set(lat_from_c11) | set(lat_from_c3) | set(lat_from_c5):
+        resolved = lat_from_c5.get(vk) or lat_from_c3.get(vk) or lat_from_c11.get(vk)
+        if resolved:
+            result.laterality[vk] = resolved
+
     return result
 
 
@@ -497,6 +556,7 @@ def load_sdb_series(
         fundus_image=fundus_img,
         fundus_spacing=fundus_spacing,
         bscan_positions=positions,
+        source_file_path=sdb_path,
     )
 
 

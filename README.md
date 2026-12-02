@@ -21,7 +21,7 @@
 **Heidelberg Spectralis OCT & HEYEX NAS retinal thickness analyzer and batch exporter — built for cross-platform preclinical and clinical vision-science workflows.**
 
 <p>
-  <a href="https://github.com/alexgomb/octopy/releases"><img src="https://img.shields.io/badge/Version-v2.1.1-0F766E?style=for-the-badge" alt="Version v2.1.1" /></a>
+  <a href="https://github.com/alexgomb/octopy/releases"><img src="https://img.shields.io/badge/Version-v3.0.0-0F766E?style=for-the-badge" alt="Version v3.0.0" /></a>
   <a href="https://doi.org/10.5281/zenodo.24720439"><img src="https://img.shields.io/badge/DOI-10.5281%2Fzenodo.24720439-1D4ED8?style=for-the-badge&logo=zenodo&logoColor=white" alt="Zenodo DOI 10.5281/zenodo.24720439" /></a>
   <a href="https://github.com/alexgomb/octopy/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-Linux%20%7C%20Windows%20%7C%20macOS-2563EB?style=for-the-badge&logo=githubactions&logoColor=white" alt="CI Workflows" /></a>
   <a href="https://github.com/alexgomb/octopy/actions/workflows/release-windows.yml"><img src="https://img.shields.io/badge/Windows-.exe%20Build-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows Executables" /></a>
@@ -38,28 +38,29 @@
 
 **OCToPy** is a local Python desktop workstation (`PySide6` + `PyQtGraph`) designed for vision-science laboratories acquiring retinal Optical Coherence Tomography (OCT) scans with **Heidelberg Spectralis** systems (rodent preclinical models such as *rd10*, laser-induced CNV, and clinical human exams).
 
-In addition to extracting anatomically scaled B-scans and SLO fundus images from standalone **`.e2e`** exports, OCToPy connects **strictly read-only** to a live **HEYEX NAS `patients/` database** (`*.pat` folders containing `.pdb`, `.edb`, and `.sdb` files), joins Heidelberg retinal layer segmentations (`ILM` / `BM-RPE`) with raw B-scans on the fly, and provides dual-slider regional thickness quantification with clean CSV and formatted Excel (`.xlsx`) export.
+In addition to extracting anatomically scaled B-scans and SLO fundus images from standalone **`.e2e`** exports, OCToPy connects **strictly read-only** to a live **HEYEX NAS `patients/` database** (`*.pat` folders containing `.pdb`, `.edb`, and `.sdb` files), joins Heidelberg retinal layer segmentations (`ILM` / `BM-RPE`) with raw B-scans on the fly, supports **volumetric & slice-range ROIs**, **optional non-destructive manual ILM/BM contour adjustment** backed by an open FAIR **`.octopy.json`** external project format, and an **interactive Fundus (SLO) scan-line navigator** — while guaranteeing that original `.e2e`/`.sdb`/`.edb`/`.pdb` files are **never modified**.
 
 ### Key Features
 
 - **Fast, Strictly Read-Only HEYEX NAS Browser (`patients/*.pat`):**
   - **Period Date-Range Pre-Filter (`Last 7 / 20 / 30 / 90 / 365 days`, Custom `N` days, or `All animals`; default 30 days):** Skips older `*.pat` folders using top-level directory modification timestamps *before* entering any subfolder, avoiding thousands of SMB/CIFS round-trips on large lab archives and sorting the most recently acquired animals first.
-  - Reads `.pdb` metadata in binary read-only mode (`"rb"`) across a bounded worker pool and stores an incremental **local SQLite cache** strictly inside the local user app-data directory (zero subfolder calls on cache hits; **never writing or locking files on the NAS**).
-  - Lazily inspects `.edb` and `.sdb` headers when an animal is selected, automatically ignores duplicate backup copies (e.g., `00000011 (1).edb`), tags series as `Segmented`, `Unsegmented`, or `Fundus only`, and joins `.edb` contours (`contour0` = ILM, `contour1` = BM/RPE), axial scale (`scaley`), and eye laterality (`L`/`R`) with `.sdb` B-scan images.
+  - Reads `.pdb` metadata in binary read-only mode (`"rb"`) across a bounded worker pool and stores an incremental **local SQLite cache** strictly inside the local user app-data directory — validating cached `.pdb` `(mtime_ns, size)` so post-acquisition edits on Windows/SMB shares refresh cleanly without ever writing or locking files on the NAS.
+  - Lazily inspects `.edb` and `.sdb` headers in **chronological block/offset order**, automatically ignores duplicate backup copies (e.g., `00000011 (1).edb`), resolves post-acquisition **eye laterality updates (`OD ↔ OS`)** from the latest HEYEX chunks (`5` → `3` → `11`), tags series as `Segmented`, `Unsegmented`, or `Fundus only`, and joins `.edb` contours (`contour0` = ILM, `contour1` = BM/RPE) and axial scale (`scaley`) with `.sdb` B-scan images.
+- **Interactive Fundus (SLO) Scan-Line Overlay & Click-to-Navigate:**
+  - Projects all volume B-scan lines directly onto the SLO localizer (`SLO Scan Lines` toggle, ON by default) using HEYEX angular scan coordinates (`30°` / `55°` FOV auto-detection).
+  - Unmistakably highlights the **active B-scan** (cyan line + `x = 0` start orientation dot), overlays the **live sliding window** (purple segment) and **all pinned Custom ROIs** (amber bands across every covered slice), and lets you **click any scan line on the fundus** to jump directly to that B-scan.
+- **Volumetric & Slice-Range Pin ROIs:**
+  - Pin any horizontal sub-region (`R` / **Pin ROI**) to the **Active Slice**, **All Slices (Volume)**, or a configurable **Slice Range `[start..end]`** to quantify the exact same anatomical band or retinal lesion across the entire volume.
+  - Displays each ROI as a single clean logical row in the `Custom ROIs` table (`Scope`, editable `ROI Name`, `X Range`, global `Mean ± SD`, `Median`, `Min–Max`, and `Slices` count respecting `Exclude Flagged`) and exports both a logical summary table (with a final bold **`TOTAL`** aggregate row) and a slice-by-slice breakdown (`Custom_ROIs_By_Slice`).
+- **Optional Non-Destructive ILM/BM Contour Editing & Open FAIR `.octopy.json` Projects:**
+  - **Optional Edit Mode (OFF by default):** Toggle **Edit ILM/BM** to refine automatic Heidelberg contours on thin or pathological retinas without altering original binary files. Supports both **Smooth Brush** (pure-NumPy Gaussian smoothing + cosine feathering) and **Control Points** (pure-NumPy Fritsch–Carlson PCHIP monotone cubic spline), layer hotkeys (`I` / `B`), full **Undo/Redo (`Ctrl+Z` / `Ctrl+Y`)**, per-slice **Restore HEYEX**, and instant live recalculation of profiles, sectors, ROIs, and quality flags.
+  - **Open FAIR External Project Format (`.octopy.json`, schema `3.0`):** Saves source SHA-256 fingerprints and identifiers for automatic read-only re-linking, full provenance (`heyex` vs. `manual_corrected`, `modified_slices`, UTC timestamp, optional `operator_id` in Settings), quality thresholds, volumetric ROIs, and edited contours strictly **outside** the NAS/patient folder.
+  - **Centralized Read-Only Safety Invariant:** Every export, project save, batch run, and optional **Export Unmodified `.e2e` Copy (Outside NAS)** (SHA-256 verified) passes through `validate_output_path_outside_sources`, blocking any write inside the connected NAS root, any `*.pat` folder, any directory holding native `.pdb`/`.edb`/`.sdb` files, or any source `.e2e` folder (resolving symlinks).
 - **Longitudinal Multi-Day Progression Chart (`PyQtGraph`):**
   - Automatically appears whenever an animal has OCT records spanning **≥ 2 distinct calendar days** (and stays neatly hidden for single-day exams).
-  - Computes retinal thickness (`Mean ± SD`) across every timepoint directly from `.edb` contours in milliseconds (without loading `.sdb` pixel volumes), plots separate progression lines for **OS (Left)** and **OD (Right)**, unmistakably highlights the **currently active timepoint** (`★` + vertical dashed cursor + callout badge), lets you **click any point on the chart** to jump straight to that visit, and exports cleanly to `*_longitudinal.csv`.
-- **Standalone `.e2e` Multi-Volume Support:** Open individual `.e2e` / `.E2E` files or entire folders, supporting multi-volume exams across mixed horizontal resolutions (`384`, `512`, `768`, `1536 px`) while preserving exact `496 px` axial resolution (`~3.872 µm/px`).
-- **Dual-Slider Interactive Thickness Viewer (`PyQtGraph`):**
-  - **Volume Slice Slider (`0..N-1`):** Step through every B-scan (slider, `◀`/`▶`, arrow keys, or mouse wheel) with `ILM` (emerald) and `BM/RPE` (coral) contour overlays, optional anatomical aspect ratio, and side-by-side **Fundus (SLO)** preview.
-  - **Configurable `N` Horizontal Sectors (`2–10`):** Divides each B-scan evenly across X with translucent sector overlays, live mean labels, and full per-sector statistics (`Mean`, `SD`, `Median`, `Min–Max`, `Valid %`).
-  - **Horizontal Sliding Window & Named Custom ROIs:** Drag the interactive region directly on the B-scan or scrub the horizontal `Window X` slider to measure any sub-region in real time, then press **`R`** (*Pin ROI*) to save multiple named custom regions per slice (e.g., *Lesion* vs. *Control*) and jump back to any ROI with a click.
-  - **X-Linked Thickness Profile Plot:** Pixel-for-pixel horizontally locked thickness curve (`µm` vs. `px`) directly beneath the B-scan showing the full slice profile, mean reference line, sectors, and sliding window.
-- **Automatic Segmentation Quality & Anomaly Flagging:** Flags slices where automatic HEYEX segmentation fails on thin/noisy rodent retinas (`UNSEGMENTED`, `LOW_COVERAGE`, `OUT_OF_RANGE`, `INVERTED`) with configurable physiological thresholds (`Settings`) and one-click exclusion from volume averages.
-- **Clean Tabular CSV, Multi-Sheet Excel (`.xlsx`), Image & Batch Export:**
-  - Exports rectangular UTF-8-BOM CSV files (`_summary.csv`, `_slices_sectors.csv`, `_custom_rois.csv`, and `_longitudinal.csv`) or a single formatted 3-sheet Excel workbook (`Volume_Summary`, `Slices_and_Sectors`, `Custom_ROIs`) containing full animal/patient metadata.
-  - Preserves calibrated **PNG** slices, **multi-page TIFF** stacks, **Fundus PNG**, and **Annotated B-Scan + Profile PNG** export, plus a dedicated **Batch Processing** tab supporting both `.e2e` folders and read-only HEYEX `patients/` directories.
-- **Light & Dark Themes:** Live theme switcher (`T`) with adaptive vector SVGs (OCToPy emblem & UMH · nBio institutional banner) and automatic `QSettings` persistence.
+  - Computes retinal thickness (`Mean ± SD`) across every timepoint directly from `.edb` contours in milliseconds (without loading `.sdb` pixel volumes), plots separate progression lines for **OS (Left)** and **OD (Right)**, highlights the **currently active timepoint** (`★` + vertical dashed cursor + callout badge), lets you **click any point on the chart** to jump straight to that visit, and exports cleanly to `*_longitudinal.csv`.
+- **Standalone `.e2e` Multi-Volume Support & Dual-Slider Thickness Viewer:**
+  - Supports multi-volume `.e2e` exams across mixed horizontal resolutions (`384`, `512`, `768`, `1536 px`) while preserving exact `496 px` axial resolution (`~3.872 µm/px`), `2–10` configurable horizontal sectors, X-linked thickness profile plot, automatic segmentation anomaly flagging (`UNSEGMENTED`, `LOW_COVERAGE`, `OUT_OF_RANGE`, `INVERTED`), calibrated PNG/TIFF/Fundus export, Batch Processing, and live **Light / Dark** themes (`T`).
 
 ---
 
@@ -70,11 +71,11 @@ In addition to extracting anatomically scaled B-scans and SLO fundus images from
   <img src="https://img.shields.io/badge/PySide6-Qt%206-41CD52?style=for-the-badge&logo=qt&logoColor=white" alt="PySide6 Qt 6" />
   <img src="https://img.shields.io/badge/PyQtGraph-Interactive%20OCT%20Canvas-0C4A6E?style=for-the-badge&logo=python&logoColor=white" alt="PyQtGraph" />
   <img src="https://img.shields.io/badge/oct--converter-Heidelberg%20E2E%2FSDB-1E3A5F?style=for-the-badge" alt="oct-converter" />
-  <img src="https://img.shields.io/badge/NumPy-Thickness%20Engine-013243?style=for-the-badge&logo=numpy&logoColor=white" alt="NumPy" />
+  <img src="https://img.shields.io/badge/NumPy-Thickness%20%26%20Splines-013243?style=for-the-badge&logo=numpy&logoColor=white" alt="NumPy" />
   <img src="https://img.shields.io/badge/OpenCV%20Headless-Scaling%20%26%20Overlays-5C3EE8?style=for-the-badge&logo=opencv&logoColor=white" alt="OpenCV Headless" />
   <img src="https://img.shields.io/badge/OpenPyXL-Multi--Sheet%20.xlsx-1D6F42?style=for-the-badge" alt="OpenPyXL" />
   <img src="https://img.shields.io/badge/SQLite-Local%20NAS%20Cache-003B57?style=for-the-badge&logo=sqlite&logoColor=white" alt="SQLite" />
-  <img src="https://img.shields.io/badge/pytest-39%20Tests-0A9EDC?style=for-the-badge&logo=pytest&logoColor=white" alt="pytest" />
+  <img src="https://img.shields.io/badge/pytest-59%20Tests-0A9EDC?style=for-the-badge&logo=pytest&logoColor=white" alt="pytest" />
   <img src="https://img.shields.io/badge/Ruff-Linter-D7FF64?style=for-the-badge&logo=ruff&logoColor=1E293B" alt="Ruff" />
 </p>
 
@@ -82,34 +83,41 @@ In addition to extracting anatomically scaled B-scans and SLO fundus images from
 
 ## Architecture
 
-OCToPy cleanly separates read-only binary parsing, NumPy quantitative analysis, tabular/image exporters, and the `PySide6` + `PyQtGraph` desktop interface inside `src/octopy/`. Contours are stored in a decoupled `ContourSet` model so future manual contour editing or ML segmentation backends plug in without changing the viewer or export pipeline.
+OCToPy cleanly separates read-only binary parsing, pure-NumPy quantitative analysis & spline editing, FAIR project persistence, read-only path protection, tabular/image exporters, and the `PySide6` + `PyQtGraph` desktop interface inside `src/octopy/`.
 
 ```mermaid
 flowchart TB
-    subgraph INPUT["Strictly Read-Only Sources"]
+    subgraph INPUT["Strictly Read-Only Sources (Never Modified)"]
         NAS["HEYEX NAS Folder (patients/*.pat: .pdb + .edb + .sdb)"]
         E2E["Standalone .e2e Files & Folders"]
     end
 
     subgraph CORE["Core Engine — src/octopy/core/ (Pure Python & NumPy)"]
         direction TB
-        HB["heyex_binary.py — Canonical .pdb/.edb/.sdb Parser (Single-Read SMB Safe)"]
+        HB["heyex_binary.py — Chronological .pdb/.edb/.sdb Parser (Latest OD/OS Chunks)"]
         NI["nas_index.py — Date-Filtered Scanner + Local SQLite Cache (Zero NAS Writes)"]
         ER["e2e_reader.py — Multi-Volume .e2e Loader (oct-converter)"]
-        AN["analysis.py — Axial Thickness (µm), Sectors, ROIs, Quality Flags & Longitudinal Engine"]
-        EX["exporters.py — UTF-8 CSVs, Timeline CSV, 3-Sheet .xlsx, PNG/TIFF/Fundus & Batch"]
+        CE["contour_edit.py + fundus_geometry.py — Pure-NumPy Brush/PCHIP Spline & SLO Geometry"]
+        AN["analysis.py — Axial Thickness (µm), Sectors, Volumetric ROIs, Quality Flags & Longitudinal"]
+        SG["safety.py — Centralized Read-Only Output Path Guard (Blocks NAS/Patient/Source Writes)"]
+        PJ["project_io.py — Open FAIR .octopy.json Persistence (SHA-256 Relink) & Read-Only .e2e Copy"]
+        EX["exporters.py — UTF-8 CSVs, 4-Sheet .xlsx (with TOTAL Row), PNG/TIFF/Fundus & Batch"]
         HB --> NI
         NI --> AN
         ER --> AN
+        CE --> AN
         AN --> EX
+        AN --> PJ
+        SG --> PJ
+        SG --> EX
     end
 
     subgraph UI["Desktop Workstation — src/octopy/ui/ (PySide6 + PyQtGraph)"]
         direction TB
         SB["sidebar.py — Date-Filtered NAS Table, Exam Dates, .e2e List, Controls & Metadata"]
         LW["longitudinal_widget.py — Multi-Day OS/OD Line Chart with Active Timepoint Highlight"]
-        VW["viewer.py — B-Scan ImageItem, ILM/BM Curves, Sectors, LinearRegionItem & X-Linked Profile"]
-        MP["metrics_panel.py — KPI Cards, Sectors Table, Editable Custom ROIs & Export Bar"]
+        VW["viewer.py — B-Scan, Optional ILM/BM Editor, Volumetric ROIs & Interactive SLO Navigator"]
+        MP["metrics_panel.py — KPI Cards, Sectors Table, Logical Custom ROIs & Export Bar"]
         BT["batch_tab.py — Multi-Format Batch Processor with Read-Only Output Safety Guard"]
         MW["main_window.py + themes.py — Light/Dark QSS, Vector SVGs, QSettings & Shortcuts"]
         SB --> MW
@@ -128,19 +136,21 @@ flowchart TB
     classDef ui fill:#065F46,stroke:#34D399,color:#ECFDF5
 
     class NAS,E2E src
-    class HB,NI,ER,AN,EX core
+    class HB,NI,ER,CE,AN,SG,PJ,EX core
     class SB,LW,VW,MP,BT,MW ui
 ```
 
 | Layer | Module(s) | Responsibility |
 | --- | --- | --- |
-| **Domain Models** | `src/octopy/core/models.py` | Typed dataclasses (`PatientMetadata`, `SeriesSummary`, `ContourSet`, `OCTSeriesData`, `CustomROI`, `VolumeAnalysis`, `LongitudinalPoint`) |
-| **HEYEX NAS Engine** | `heyex_binary.py`, `nas_index.py` | Read-only `.pdb`/`.edb`/`.sdb` binary parser, date-window pre-filter, local SQLite cache & lazy series join |
-| **E2E Reader** | `src/octopy/core/e2e_reader.py` | Multi-volume `.e2e` loader with embedded contours, fundus images, and scan positions |
-| **Thickness Engine** | `src/octopy/core/analysis.py` | Axial thickness (`µm`), `N` horizontal sectors, sliding-window stats, custom ROIs, anomaly flagging & instant `.edb` longitudinal timelines |
-| **Exporters & Batch** | `src/octopy/core/exporters.py` | Rectangular UTF-8-BOM CSVs (including longitudinal CSV), 3-sheet formatted `.xlsx`, PNG/TIFF/Fundus images, batch processor |
-| **Desktop UI** | `src/octopy/ui/*.py` | `PySide6` + `PyQtGraph` interactive workstation, longitudinal progression strip, Light/Dark QSS, 2× HiDPI vector SVG branding |
-| **Automated Tests** | `tests/test_*.py` | `ruff` + `pytest` + `pytest-qt` (**39 automated unit, read-only safety & headless UI tests**) |
+| **Domain Models** | `src/octopy/core/models.py` | Typed dataclasses (`PatientMetadata`, `SeriesSummary`, `ContourSet` with original snapshots & provenance, `OCTSeriesData`, volumetric `CustomROI`, `VolumeAnalysis`, `LongitudinalPoint`) |
+| **HEYEX NAS Engine** | `heyex_binary.py`, `nas_index.py` | Chronological read-only `.pdb`/`.edb`/`.sdb` parser (latest `OD`/`OS` chunks), date-window pre-filter, local SQLite cache with `(mtime_ns, size)` verification & lazy series join |
+| **E2E Reader** | `src/octopy/core/e2e_reader.py` | Multi-volume `.e2e` loader with embedded contours, fundus images, scan positions, and latest laterality resolution |
+| **Editing & SLO Math** | `contour_edit.py`, `fundus_geometry.py` | Pure-NumPy Gaussian smooth brush, Fritsch–Carlson PCHIP monotone cubic spline, Undo/Redo stack, and HEYEX SLO angular-to-pixel geometry |
+| **Thickness Engine** | `src/octopy/core/analysis.py` | Axial thickness (`µm`), `N` horizontal sectors, sliding-window stats, volumetric & slice-range ROIs (`Mean`, `SD`, `Median`, `IQR`, `Min–Max`), anomaly flagging & instant `.edb` timelines |
+| **Safety & FAIR I/O** | `safety.py`, `project_io.py` | Centralized `validate_output_path_outside_sources` guard, `.octopy.json` v3.0 save/relink/apply, and SHA-256-verified unmodified `.e2e` copy |
+| **Exporters & Batch** | `src/octopy/core/exporters.py` | Rectangular UTF-8-BOM CSVs (4 tables + longitudinal), 4-sheet formatted `.xlsx` (with bold `TOTAL` ROI row), PNG/TIFF/Fundus images, batch processor |
+| **Desktop UI** | `src/octopy/ui/*.py` | `PySide6` + `PyQtGraph` interactive workstation, optional ILM/BM editor, click-to-navigate SLO overlay, longitudinal strip, Light/Dark QSS & vector SVG branding |
+| **Automated Tests** | `tests/test_*.py` | `ruff` + `pytest` + `pytest-qt` (**59 automated unit, HEYEX laterality, read-only safety, spline, project I/O, SLO geometry & headless UI tests**) |
 
 ---
 
@@ -148,7 +158,7 @@ flowchart TB
 
 > *Note: All animal identifiers, IDs, folder paths, and acquisition dates shown below are anonymized demonstration values. A full **Dark Mode** theme (with adaptive vector SVGs) is also included and can be toggled live via `T` or the toolbar.*
 
-![OCToPy v2.1 Interactive Analysis — Period-Filtered NAS Browser, Longitudinal Progression Chart, Dual-Slider Retinal Thickness Viewer & Fundus SLO](docs/screenshot_light.png)
+![OCToPy v3.0 Interactive Analysis — Period-Filtered NAS Browser, Longitudinal Progression Chart, Dual-Slider Retinal Thickness Viewer, Volumetric Pin ROIs & Interactive Fundus (SLO) Scan-Line Overlay](docs/screenshot_light.png)
 
 ---
 
@@ -213,22 +223,24 @@ python app.py Test_file.e2e
 1. Ensure your HEYEX NAS `patients` directory is mounted locally on your system (Windows, macOS, or Linux; mounting read-only at the OS level is recommended when available).
 2. Choose a **Period** window in the left sidebar (`Last 30 days` by default, or `Last 7 / 20 / 90 / 365 days`, `Custom days...`, or `All animals`) so only recent `*.pat` folders are scanned over the network.
 3. Click **Connect NAS...** (`Ctrl+Shift+O`) and select the `patients` folder. OCToPy pre-filters folders by modification date, reads `.pdb` metadata in parallel read-only mode, and caches results in a local SQLite database so subsequent sessions open almost instantly.
-4. Search by animal name, ID, date, or `*.pat` folder, select an animal to list its dated `.sdb` series (`Segmented` / `Unsegmented` / `Fundus only`), and click any OCT series to open it interactively. For animals scanned across **multiple days**, the **Longitudinal Progression** line chart appears automatically above the B-scan—highlighting the active timepoint and letting you click any point to jump directly to that visit.
+4. Search by animal name, ID, date, or `*.pat` folder, select an animal to list its dated `.sdb` series (`Segmented` / `Unsegmented` / `Fundus only`), and click any OCT series to open it interactively. Click any scan line on the **Fundus (SLO)** image to jump directly to that B-scan, or click any point on the **Longitudinal Progression** chart (for multi-day exams) to switch visits.
 
-> **Read-Only NAS Guarantee:** OCToPy exclusively opens HEYEX database files with `open(..., "rb")`, closes handles immediately, stores its SQLite index cache strictly on the local PC, and blocks batch export if the destination overlaps the source folder.
+> **Strict Read-Only NAS & Source Invariant:** OCToPy exclusively opens HEYEX database and `.e2e` source files with `open(..., "rb")`, closes handles immediately, stores its SQLite index cache strictly on the local PC, and enforces a centralized path guard (`safety.py`) that blocks **any** CSV, Excel, image, `.octopy.json`, unmodified `.e2e` copy, or batch write inside the connected NAS root, any `*.pat` folder, any directory containing `.pdb`/`.edb`/`.sdb` files, or any source `.e2e` folder.
 
 ---
 
-## Exported Measurements Reference
+## Exported Measurements & Project Formats
 
 Exporting measurements from the Interactive Analysis workspace or Batch tab produces clean, analysis-ready tables suitable for **R**, **Python (`pandas`)**, and **Excel**:
 
 | Output File / Excel Sheet | Granularity | Key Columns Included |
 | --- | --- | --- |
-| `*_summary.csv` / `Volume_Summary` | 1 row per OCT volume | Animal/patient metadata (`patient_name`, `patient_id`, `pat_folder`, `sex`, `dob`), exam metadata (`volume_id`, `laterality`, `acquisition_date`, `scaley_um_px`), `valid_slices`, `flagged_slices`, `volume_mean_um`, `volume_sd_um`, `volume_median_um`, `volume_min_um`, `volume_max_um`, and `sector_1_mean_um .. sector_N_mean_um` |
-| `*_slices_sectors.csv` / `Slices_and_Sectors` | 1 row per B-scan slice | Metadata identifiers + `slice_idx`, slice global stats (`mean_um`, `sd_um`, `median_um`, `min_um`, `max_um`, `valid_cols`, `valid_pct`), `quality_flag`, `quality_reason`, `included_in_summary`, and per-sector `sector_k_mean_um`, `sector_k_sd_um`, `sector_k_median_um` |
-| `*_custom_rois.csv` / `Custom_ROIs` | 1 row per pinned custom ROI | Metadata identifiers + `slice_idx`, `roi_name`, `x_start_px`, `x_end_px`, `x_start_pct`, `x_end_pct`, `mean_um`, `sd_um`, `median_um`, `min_um`, `max_um`, `valid_cols`, `valid_pct` |
+| `*_summary.csv` / `Volume_Summary` | 1 row per OCT volume | Animal/patient metadata (`patient_name`, `patient_id`, `pat_folder`, `sex`, `dob`), exam metadata (`volume_id`, `laterality`, `acquisition_date`, `scaley_um_px`), provenance (`segmentation_source`, `modified_slices`, `operator_id`), `valid_slices`, `flagged_slices`, `volume_mean_um`, `volume_sd_um`, `volume_median_um`, `volume_min_um`, `volume_max_um`, and `sector_1_mean_um .. sector_N_mean_um` |
+| `*_slices_sectors.csv` / `Slices_and_Sectors` | 1 row per B-scan slice | Metadata identifiers + `slice_idx`, `slice_segmentation_source`, slice global stats (`mean_um`, `sd_um`, `median_um`, `min_um`, `max_um`, `valid_cols`, `valid_pct`), `quality_flag`, `quality_reason`, `included_in_summary`, and per-sector `sector_k_mean_um`, `sector_k_sd_um`, `sector_k_median_um` |
+| `*_custom_rois.csv` / `Custom_ROIs` | 1 row per logical ROI + final **`TOTAL`** aggregate row | Metadata identifiers + `roi_id`, `roi_name`, `scope` (`slice` / `range` / `volume`), `slice_start`, `slice_end`, `x_start_px`, `x_end_px`, `x_start_pct`, `x_end_pct`, `n_slices_valid`, `n_slices_total`, `mean_um`, `sd_um`, `median_um`, `iqr_um`, `min_um`, `max_um`, `valid_cols`, `valid_pct` |
+| `*_custom_rois_by_slice.csv` / `Custom_ROIs_By_Slice` | 1 row per `(ROI, slice)` pair | Metadata identifiers + `roi_id`, `roi_name`, `scope`, `slice_idx`, `included_in_summary`, `x_start_px`, `x_end_px`, `mean_um`, `sd_um`, `median_um`, `iqr_um`, `min_um`, `max_um`, `valid_cols`, `valid_pct` |
 | `*_longitudinal.csv` | 1 row per timepoint / OCT series | Metadata identifiers + `volume_id`, `source_file`, `laterality`, `exam_date`, `day_offset`, `mean_um`, `sd_um`, `median_um`, `valid_slices`, `total_slices`, `segmented` |
+| `*.octopy.json` | External FAIR project (`schema_version: "3.0"`) | Source SHA-256 fingerprint & `volume_key` (auto-relinks read-only source on reopen), provenance (`segmentation_source`, `modified_slices`, `last_modified_utc`, `operator_id`), quality thresholds, volumetric/range/slice ROIs, and manually adjusted ILM/BM contours for modified slices only |
 
 ---
 
@@ -238,11 +250,15 @@ Exporting measurements from the Interactive Analysis workspace or Batch tab prod
 | --- | --- |
 | `Ctrl+O` | Open standalone `.e2e` file(s) |
 | `Ctrl+Shift+O` | Connect HEYEX NAS `patients/` folder (read-only) |
+| `Ctrl+S` | Save external FAIR project & annotations (`.octopy.json`, outside NAS) |
+| `Ctrl+P` | Open external `.octopy.json` project and auto-relink read-only source |
 | `Ctrl+E` | Export measurements to CSV |
 | `Ctrl+Shift+E` | Export measurements to formatted Excel (`.xlsx`) |
-| `←` / `→` or Mouse Wheel | Step to previous / next B-scan slice |
+| `←` / `→` or Mouse Wheel | Step to previous / next B-scan slice (or click any SLO scan line) |
 | `Ctrl` + Mouse Wheel | Zoom B-scan and synced thickness profile |
-| `R` | Pin current horizontal sliding window as a Custom ROI |
+| `R` | Pin current horizontal sliding window as a Custom ROI (slice, range, or volume) |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo manual ILM/BM contour edit |
+| `I` / `B` | Select `ILM (Upper)` / `BM (Lower)` layer while Edit Mode is active |
 | `L` | Toggle ILM / BM contour overlay |
 | `S` | Toggle `N` sector overlays |
 | `W` | Toggle horizontal sliding window |
@@ -260,13 +276,24 @@ pip install -e ".[dev]"
 # Lint
 ruff check src tests app.py build_script.py
 
-# Automated unit, read-only NAS safety & headless PySide6/PyQtGraph UI tests
+# Automated unit, read-only NAS safety, spline, SLO geometry & headless PySide6/PyQtGraph UI tests
 QT_QPA_PLATFORM=offscreen pytest -v
 ```
 
 ---
 
 ## Changelog
+
+### [3.0.0] — 2026-12-02
+
+#### Added
+- **Volumetric & Slice-Range Pin ROIs:** Added a Pin ROI scope selector (`Active Slice`, `All Slices (Volume)`, and `Slice Range [start..end]`) allowing a single horizontal anatomical band or lesion to be quantified across the entire B-scan volume or a custom slice interval. Displayed as one grouped row per logical ROI in the `Custom ROIs` table (with `Scope`, global `Mean ± SD`, `Median`, `Min–Max`, and `Slices` count respecting `Exclude Flagged`), and exported to both `Custom_ROIs` (including a final bold **`TOTAL`** summary row) and `Custom_ROIs_By_Slice` in CSV and 4-sheet formatted Excel (`.xlsx`) workbooks.
+- **Optional Non-Destructive Manual ILM/BM Contour Editing:** Added an opt-in **Edit ILM/BM** mode (OFF by default) with pure-NumPy **Smooth Brush** (Gaussian smoothing + cosine feathering) and **Control Points** (Fritsch–Carlson PCHIP monotone cubic spline), `ILM`/`BM` hotkeys (`I`/`B`), `Ctrl+Z`/`Ctrl+Y` Undo/Redo, per-slice **Restore HEYEX**, live provenance pill (`HEYEX Original` vs. `Manual Corrected`), and instant recalculation of thickness profiles, sectors, ROIs, and quality flags.
+- **Open FAIR External Project Format (`.octopy.json`) & Centralized Read-Only Safety Guard:** Introduced `src/octopy/core/project_io.py` (`schema_version: "3.0"`) storing SHA-256 source fingerprints for automatic read-only re-linking, provenance metadata (`segmentation_source`, `modified_slices`, optional `operator_id` in Settings), quality thresholds, volumetric ROIs, and edited contours, plus an optional **Export Unmodified `.e2e` Copy (Outside NAS)** action (SHA-256 verified). Enforced centralized `validate_output_path_outside_sources` (`src/octopy/core/safety.py`) across all exports, project saves, and batch runs so original HEYEX NAS, `*.pat`, and `.e2e` source folders can never be written to.
+- **Interactive Fundus (SLO) Scan-Line Overlay & Click-to-Navigate:** Added `src/octopy/core/fundus_geometry.py` and interactive SLO overlays drawing all volume B-scan lines by default (`SLO Scan Lines` toggle), highlighting the active B-scan with its `x = 0` start orientation dot, projecting both the live sliding window and all pinned ROIs across their covered slices, and enabling direct click-to-navigate to any B-scan slice.
+
+#### Fixed
+- **HEYEX Latest-Record Eye Laterality (`OD ↔ OS`) & Multi-Block Chronological Parsing:** Fixed `_read_directory_chunks` to walk HEYEX `CMDb` directory blocks chronologically (`oldest → newest`, sorted by chunk offset) and updated `parse_edb` / `e2e_reader` to resolve post-acquisition eye-laterality changes from the latest chunks `5` → `3` → `11` (fixing cases where HEYEX kept chunk `11` frozen at initial acquisition eye after flipping `OD ↔ OS`). Also removed a premature `break` in `parse_pdb` and enhanced `scan_patients_directory` to validate cached `.pdb` `(mtime_ns, size)` on Windows/SMB shares.
 
 ### [2.1.0] — 2026-11-27
 

@@ -93,10 +93,12 @@ def compute_region_stats(
         mean_um = float(np.mean(valid_vals))
         sd_um = float(np.std(valid_vals, ddof=0))
         median_um = float(np.median(valid_vals))
+        q25, q75 = np.percentile(valid_vals, [25.0, 75.0])
+        iqr_um = float(q75 - q25)
         min_um = float(np.min(valid_vals))
         max_um = float(np.max(valid_vals))
     else:
-        mean_um = sd_um = median_um = min_um = max_um = float("nan")
+        mean_um = sd_um = median_um = iqr_um = min_um = max_um = float("nan")
 
     return RegionStats(
         label=label,
@@ -112,6 +114,7 @@ def compute_region_stats(
         valid_cols=valid_cols,
         total_cols=total_cols,
         valid_pct=valid_pct,
+        iqr_um=iqr_um,
     )
 
 
@@ -161,6 +164,129 @@ def evaluate_slice_quality(
     return "OK", "Valid retinal segmentation"
 
 
+def _evaluate_custom_roi(
+    roi: CustomROI,
+    slice_results: list[SliceAnalysis],
+) -> CustomROI | None:
+    """Evaluate a single-slice, slice-range, or full-volume CustomROI across covered slices."""
+    num_slices = len(slice_results)
+    if num_slices == 0:
+        return None
+    s0, s1 = roi.effective_slice_range(num_slices)
+    if s1 < s0:
+        return None
+
+    slice_stats_map: dict[int, RegionStats] = {}
+    included_chunks: list[np.ndarray] = []
+    all_valid_chunks: list[np.ndarray] = []
+    included_total_cols = 0
+    all_total_cols = 0
+    n_flagged = 0
+    n_included = 0
+
+    clamped_xs = roi.x_start_px
+    clamped_xe = roi.x_end_px
+    ref_width = slice_results[s0].width_px
+
+    for s_idx in range(s0, s1 + 1):
+        sl = slice_results[s_idx]
+        st = compute_region_stats(sl.thickness_um, roi.x_start_px, roi.x_end_px, label=roi.name)
+        slice_stats_map[s_idx] = st
+        clamped_xs = st.x_start_px
+        clamped_xe = st.x_end_px
+        sub = sl.thickness_um[st.x_start_px : st.x_end_px]
+        finite_sub = sub[~np.isnan(sub)]
+
+        if sl.quality_flag != "OK":
+            n_flagged += 1
+
+        all_total_cols += st.total_cols
+        if finite_sub.size > 0:
+            all_valid_chunks.append(finite_sub)
+
+        if sl.included_in_summary:
+            included_total_cols += st.total_cols
+            if finite_sub.size > 0:
+                included_chunks.append(finite_sub)
+                n_included += 1
+
+    # Single-slice ROI always reports that slice's exact stats directly
+    if roi.scope == "slice" or s0 == s1:
+        agg_stats = slice_stats_map[s0]
+        n_inc = 1 if (slice_results[s0].included_in_summary and agg_stats.valid_cols > 0) else (
+            1 if agg_stats.valid_cols > 0 else 0
+        )
+        return CustomROI(
+            roi_id=roi.roi_id,
+            slice_idx=s0,
+            name=roi.name,
+            x_start_px=agg_stats.x_start_px,
+            x_end_px=agg_stats.x_end_px,
+            stats=agg_stats,
+            scope=roi.scope,
+            slice_start=s0,
+            slice_end=s1,
+            slice_stats=slice_stats_map,
+            n_slices_total=1,
+            n_slices_included=n_inc,
+            n_slices_flagged=n_flagged,
+        )
+
+    # Multi-slice (range or volume) ROI: pool all valid columns across included slices
+    use_chunks = included_chunks if included_chunks else all_valid_chunks
+    use_total_cols = included_total_cols if included_chunks else all_total_cols
+    n_used = n_included if included_chunks else sum(1 for st in slice_stats_map.values() if st.valid_cols > 0)
+
+    if use_chunks:
+        pooled = np.concatenate(use_chunks)
+        mean_um = float(np.mean(pooled))
+        sd_um = float(np.std(pooled, ddof=0))
+        median_um = float(np.median(pooled))
+        q25, q75 = np.percentile(pooled, [25.0, 75.0])
+        iqr_um = float(q75 - q25)
+        min_um = float(np.min(pooled))
+        max_um = float(np.max(pooled))
+        valid_cols = int(pooled.size)
+        valid_pct = (100.0 * valid_cols / use_total_cols) if use_total_cols > 0 else 0.0
+    else:
+        mean_um = sd_um = median_um = iqr_um = min_um = max_um = float("nan")
+        valid_cols = 0
+        valid_pct = 0.0
+
+    agg_stats = RegionStats(
+        label=roi.name,
+        x_start_px=clamped_xs,
+        x_end_px=clamped_xe,
+        x_start_pct=round(100.0 * clamped_xs / ref_width, 2) if ref_width > 0 else 0.0,
+        x_end_pct=round(100.0 * clamped_xe / ref_width, 2) if ref_width > 0 else 0.0,
+        mean_um=mean_um,
+        sd_um=sd_um,
+        median_um=median_um,
+        min_um=min_um,
+        max_um=max_um,
+        valid_cols=valid_cols,
+        total_cols=use_total_cols,
+        valid_pct=valid_pct,
+        iqr_um=iqr_um,
+    )
+
+    return CustomROI(
+        roi_id=roi.roi_id,
+        slice_idx=s0,
+        name=roi.name,
+        x_start_px=clamped_xs,
+        x_end_px=clamped_xe,
+        stats=agg_stats,
+        scope=roi.scope,
+        slice_start=s0,
+        slice_end=s1,
+        slice_stats=slice_stats_map,
+        n_slices_total=(s1 - s0 + 1),
+        n_slices_included=n_used,
+        n_slices_flagged=n_flagged,
+    )
+
+
 def analyze_volume(
     series: OCTSeriesData,
     num_sectors: int = 5,
@@ -200,25 +326,16 @@ def analyze_volume(
                 quality_flag=qflag,
                 quality_reason=qreason,
                 included_in_summary=included,
+                segmentation_source=series.contours.slice_provenance(s_idx),
             )
         )
 
-    # Recompute stats for any user-pinned custom ROIs
+    # Recompute stats for all user-pinned custom ROIs (single-slice, range, or full volume)
     evaluated_rois: list[CustomROI] = []
     for roi in custom_rois or []:
-        if 0 <= roi.slice_idx < len(slice_results):
-            prof = slice_results[roi.slice_idx].thickness_um
-            stats = compute_region_stats(prof, roi.x_start_px, roi.x_end_px, label=roi.name)
-            evaluated_rois.append(
-                CustomROI(
-                    roi_id=roi.roi_id,
-                    slice_idx=roi.slice_idx,
-                    name=roi.name,
-                    x_start_px=stats.x_start_px,
-                    x_end_px=stats.x_end_px,
-                    stats=stats,
-                )
-            )
+        ev = _evaluate_custom_roi(roi, slice_results)
+        if ev is not None:
+            evaluated_rois.append(ev)
 
     # Volume-level aggregates across included slices
     included_slices = [s for s in slice_results if s.included_in_summary and s.global_stats.valid_cols > 0]
@@ -271,6 +388,9 @@ def analyze_volume(
         included_slices=len(included_slices),
         sector_means_um=sector_means,
         sector_sds_um=sector_sds,
+        segmentation_source=series.contours.source,
+        modified_slices=sorted(int(s) for s in series.contours.modified_slices),
+        operator_id=series.contours.operator_id,
     )
 
 

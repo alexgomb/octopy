@@ -1,4 +1,4 @@
-"""Interactive PyQtGraph OCT B-scan viewer with dual sliders, sectors, ROIs, and synced thickness profile."""
+"""Interactive PyQtGraph OCT B-scan viewer with dual sliders, sectors, volumetric ROIs, manual ILM/BM editor & interactive SLO."""
 
 from __future__ import annotations
 
@@ -10,18 +10,33 @@ import pyqtgraph as pg
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
     QSlider,
+    QSpinBox,
     QSplitter,
     QVBoxLayout,
     QWidget,
 )
 
 from octopy.core.analysis import compute_region_stats
+from octopy.core.contour_edit import (
+    ContourEditCommand,
+    ContourUndoStack,
+    apply_smooth_brush,
+    evaluate_pchip_spline,
+    sample_control_points,
+)
 from octopy.core.exporters import normalize_slice_uint8
+from octopy.core.fundus_geometry import (
+    Segment2D,
+    compute_volume_slo_segments,
+    find_nearest_slice_on_slo,
+    project_interval_on_segment,
+)
 from octopy.core.models import (
     CustomROI,
     OCTSeriesData,
@@ -35,10 +50,35 @@ from octopy.ui.themes import ThemePalette, get_palette
 pg.setConfigOptions(antialias=True, imageAxisOrder="row-major")
 
 
-class _SliceWheelPlotWidget(pg.PlotWidget):
-    """PlotWidget where plain mouse wheel steps slices and Ctrl+Wheel zooms."""
+class _InteractiveBScanPlotWidget(pg.PlotWidget):
+    """PlotWidget with slice-stepping wheel and optional left-drag contour editing capture."""
 
     slice_step_requested = Signal(int)
+    edit_mouse_pressed = Signal(float, float, int)  # x_px, y_px, qt_mouse_button_value
+    edit_mouse_moved = Signal(float, float)
+    edit_mouse_released = Signal(float, float)
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._edit_mode = False
+        self._dragging = False
+
+    def set_edit_mode(self, enabled: bool) -> None:
+        self._edit_mode = bool(enabled)
+        self._dragging = False
+        # Keep right-button zoom/pan disabled on left drag during contour editing
+        self.plotItem.vb.setMouseEnabled(x=not self._edit_mode, y=not self._edit_mode)
+        self.setCursor(
+            Qt.CursorShape.CrossCursor if self._edit_mode else Qt.CursorShape.ArrowCursor
+        )
+
+    def _event_to_view_xy(self, ev) -> tuple[float, float] | None:
+        pos = ev.position() if hasattr(ev, "position") else ev.pos()
+        scene_pt = self.mapToScene(int(round(pos.x())), int(round(pos.y())))
+        if not self.plotItem.vb.sceneBoundingRect().contains(scene_pt):
+            return None
+        view_pt = self.plotItem.vb.mapSceneToView(scene_pt)
+        return float(view_pt.x()), float(view_pt.y())
 
     def wheelEvent(self, ev) -> None:  # noqa: N802
         if ev.modifiers() & Qt.KeyboardModifier.ControlModifier:
@@ -51,13 +91,49 @@ class _SliceWheelPlotWidget(pg.PlotWidget):
                 self.slice_step_requested.emit(1)
             ev.accept()
 
+    def mousePressEvent(self, ev) -> None:  # noqa: N802
+        if self._edit_mode and ev.button() in (
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.RightButton,
+        ):
+            xy = self._event_to_view_xy(ev)
+            if xy is not None:
+                self._dragging = ev.button() == Qt.MouseButton.LeftButton
+                btn_val = 1 if ev.button() == Qt.MouseButton.LeftButton else 2
+                self.edit_mouse_pressed.emit(xy[0], xy[1], btn_val)
+                ev.accept()
+                return
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev) -> None:  # noqa: N802
+        if self._edit_mode and self._dragging:
+            xy = self._event_to_view_xy(ev)
+            if xy is not None:
+                self.edit_mouse_moved.emit(xy[0], xy[1])
+                ev.accept()
+                return
+        super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev) -> None:  # noqa: N802
+        if self._edit_mode and self._dragging and ev.button() == Qt.MouseButton.LeftButton:
+            self._dragging = False
+            xy = self._event_to_view_xy(ev)
+            if xy is not None:
+                self.edit_mouse_released.emit(xy[0], xy[1])
+            else:
+                self.edit_mouse_released.emit(float("nan"), float("nan"))
+            ev.accept()
+            return
+        super().mouseReleaseEvent(ev)
+
 
 class OCTViewerWidget(QWidget):
-    """Central visualization canvas: B-scan + ILM/BM + N sectors + sliding window + X-linked profile + Fundus."""
+    """Central visualization canvas: B-scan + ILM/BM editor + sectors + volumetric ROIs + profile + interactive Fundus."""
 
     slice_changed = Signal(int)
     window_changed = Signal(object)  # RegionStats
-    pin_roi_requested = Signal(int, int, int)  # slice_idx, x_start_px, x_end_px
+    pin_roi_requested = Signal(str, int, int, int, int)  # scope, slice_start, slice_end, x_start, x_end
+    contours_edited = Signal(int)  # slice_idx
 
     def __init__(self, theme: str = "light", parent=None) -> None:
         super().__init__(parent)
@@ -74,9 +150,26 @@ class OCTViewerWidget(QWidget):
         self._show_sectors = True
         self._show_window = True
         self._show_fundus = True
+        self._show_scan_lines = True
         self._anatomical_scale = False
         self._window_width_pct = 15
         self._syncing_window = False
+
+        # Manual contour editing state (OFF by default)
+        self._edit_mode = False
+        self._edit_layer = "ilm"  # "ilm" | "bm"
+        self._edit_tool = "brush"  # "brush" | "points"
+        self._operator_id = ""
+        self._undo_stack = ContourUndoStack(max_depth=100)
+        self._brush_xs: list[float] = []
+        self._brush_ys: list[float] = []
+        self._control_points: list[tuple[float, float]] = []
+        self._dragging_knot_idx: int | None = None
+        self._knots_before_drag: np.ndarray | None = None
+
+        # Precomputed Fundus (SLO) scan-line segments
+        self._slo_segments: list[Segment2D | None] = []
+        self._fundus_shape: tuple[int, int] = (0, 0)
 
         # Dynamic plot overlays kept for clean teardown
         self._sector_items: list = []
@@ -92,8 +185,8 @@ class OCTViewerWidget(QWidget):
         root.setContentsMargins(4, 4, 4, 4)
         root.setSpacing(6)
 
-        # Left column: B-scan stacked directly over X-linked Thickness Profile (exact horizontal alignment)
-        self.bscan_plot = _SliceWheelPlotWidget()
+        # Left column: B-scan stacked directly over X-linked Thickness Profile
+        self.bscan_plot = _InteractiveBScanPlotWidget()
         self.bscan_plot.setMenuEnabled(False)
         self.bscan_plot.invertY(True)
         self.bscan_plot.setLabel("left", "Axial Depth (px)")
@@ -103,6 +196,9 @@ class OCTViewerWidget(QWidget):
         self.bscan_plot.getAxis("left").setWidth(52)
         self.bscan_plot.showGrid(x=False, y=False)
         self.bscan_plot.slice_step_requested.connect(self.step_slice)
+        self.bscan_plot.edit_mouse_pressed.connect(self._on_edit_mouse_pressed)
+        self.bscan_plot.edit_mouse_moved.connect(self._on_edit_mouse_moved)
+        self.bscan_plot.edit_mouse_released.connect(self._on_edit_mouse_released)
 
         self.bscan_image = pg.ImageItem()
         self.bscan_plot.addItem(self.bscan_image)
@@ -114,13 +210,24 @@ class OCTViewerWidget(QWidget):
         self.bscan_plot.addItem(self.ilm_curve)
         self.bscan_plot.addItem(self.bm_curve)
 
+        # Live editing overlays (brush preview + draggable control points)
+        self.edit_preview_curve = pg.PlotCurveItem(connect="finite")
+        self.edit_preview_curve.setZValue(40)
+        self.edit_preview_curve.setVisible(False)
+        self.bscan_plot.addItem(self.edit_preview_curve)
+
+        self.edit_knots_scatter = pg.ScatterPlotItem(size=10, pxMode=True)
+        self.edit_knots_scatter.setZValue(45)
+        self.edit_knots_scatter.setVisible(False)
+        self.bscan_plot.addItem(self.edit_knots_scatter)
+
         # Draggable horizontal sliding window on B-scan
         self.bscan_window = pg.LinearRegionItem(values=(0, 50), orientation="vertical", movable=True)
         self.bscan_window.setZValue(30)
         self.bscan_window.sigRegionChanged.connect(self._on_bscan_window_dragged)
         self.bscan_plot.addItem(self.bscan_window)
 
-        # Bottom X-Linked Retinal Thickness Profile Plot (exact same X width & left axis width as B-scan)
+        # Bottom X-Linked Retinal Thickness Profile Plot
         self.profile_plot = pg.PlotWidget()
         self.profile_plot.setMenuEnabled(False)
         self.profile_plot.setMaximumHeight(195)
@@ -153,11 +260,11 @@ class OCTViewerWidget(QWidget):
         self.vert_splitter.setStretchFactor(0, 3)
         self.vert_splitter.setStretchFactor(1, 1)
 
-        # Optional side Fundus (SLO) preview positioned to the right of the aligned B-scan+Profile column
+        # Right side: Interactive Fundus (SLO) panel with scan lines & ROI projection
         self.fundus_frame = QFrame()
         self.fundus_frame.setObjectName("CardFrame")
-        self.fundus_frame.setMinimumWidth(190)
-        self.fundus_frame.setMaximumWidth(275)
+        self.fundus_frame.setMinimumWidth(215)
+        self.fundus_frame.setMaximumWidth(350)
         f_layout = QVBoxLayout(self.fundus_frame)
         f_layout.setContentsMargins(6, 6, 6, 6)
         f_layout.setSpacing(4)
@@ -172,9 +279,40 @@ class OCTViewerWidget(QWidget):
         self.fundus_plot.setAspectLocked(True)
         self.fundus_plot.hideAxis("left")
         self.fundus_plot.hideAxis("bottom")
+        self.fundus_plot.setCursor(Qt.CursorShape.PointingHandCursor)
+
         self.fundus_image = pg.ImageItem()
         self.fundus_plot.addItem(self.fundus_image)
+
+        # Interactive SLO scan-line & ROI overlay layers
+        self.slo_all_lines = pg.PlotCurveItem(connect="pairs")
+        self.slo_all_lines.setZValue(10)
+        self.fundus_plot.addItem(self.slo_all_lines)
+
+        self.slo_roi_lines = pg.PlotCurveItem(connect="pairs")
+        self.slo_roi_lines.setZValue(15)
+        self.fundus_plot.addItem(self.slo_roi_lines)
+
+        self.slo_active_line = pg.PlotCurveItem()
+        self.slo_active_line.setZValue(20)
+        self.fundus_plot.addItem(self.slo_active_line)
+
+        self.slo_active_start_dot = pg.ScatterPlotItem(size=7, pxMode=True)
+        self.slo_active_start_dot.setZValue(22)
+        self.fundus_plot.addItem(self.slo_active_start_dot)
+
+        self.slo_window_line = pg.PlotCurveItem()
+        self.slo_window_line.setZValue(25)
+        self.fundus_plot.addItem(self.slo_window_line)
+
+        self.fundus_plot.scene().sigMouseClicked.connect(self._on_fundus_clicked)
         f_layout.addWidget(self.fundus_plot, stretch=1)
+
+        self.lbl_fundus_hint = QLabel("Click any scan line to jump")
+        self.lbl_fundus_hint.setObjectName("MutedLabel")
+        self.lbl_fundus_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        f_layout.addWidget(self.lbl_fundus_hint)
+
         self.fundus_frame.setVisible(False)
 
         self.top_splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -183,14 +321,14 @@ class OCTViewerWidget(QWidget):
         self.top_splitter.setStretchFactor(0, 4)
         self.top_splitter.setStretchFactor(1, 1)
 
-        # Dual-Slider Control Bar
+        # Dual-Slider + ROI + Optional Contour Editing Control Bar
         ctrl_frame = QFrame()
         ctrl_frame.setObjectName("CardFrame")
         ctrl_vbox = QVBoxLayout(ctrl_frame)
         ctrl_vbox.setContentsMargins(10, 6, 10, 6)
         ctrl_vbox.setSpacing(5)
 
-        # Row 1: Volume Slice Slider
+        # Row 1: Volume Slice Slider + Quality Pill + Optional Edit Mode Toggle
         slice_row = QHBoxLayout()
         slice_row.setSpacing(8)
         slice_row.addWidget(QLabel("Slice:"))
@@ -212,19 +350,81 @@ class OCTViewerWidget(QWidget):
         slice_row.addWidget(self.btn_next_slice)
 
         self.lbl_slice_counter = QLabel("0 / 0")
-        self.lbl_slice_counter.setMinimumWidth(68)
+        self.lbl_slice_counter.setMinimumWidth(62)
         self.lbl_slice_counter.setAlignment(Qt.AlignmentFlag.AlignCenter)
         slice_row.addWidget(self.lbl_slice_counter)
 
         self.lbl_quality_pill = QLabel("NO DATA")
         self.lbl_quality_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_quality_pill.setMinimumWidth(104)
+        self.lbl_quality_pill.setMinimumWidth(98)
         slice_row.addWidget(self.lbl_quality_pill)
+
+        self.btn_edit_mode = QPushButton("Edit ILM/BM")
+        self.btn_edit_mode.setCheckable(True)
+        self.btn_edit_mode.setEnabled(False)
+        self.btn_edit_mode.setToolTip(
+            "Optional manual segmentation adjustment (OFF by default; never modifies original .e2e/.sdb)"
+        )
+        self.btn_edit_mode.toggled.connect(self._on_edit_mode_toggled)
+        slice_row.addWidget(self.btn_edit_mode)
+
         ctrl_vbox.addLayout(slice_row)
 
-        # Row 2: Horizontal Window Slider along the active B-scan
+        # Row 1b (collapsible): Manual ILM/BM Contour Editing Bar (visible ONLY when Edit Mode is ON)
+        self.edit_bar = QFrame()
+        self.edit_bar.setObjectName("CardFrame")
+        edit_row = QHBoxLayout(self.edit_bar)
+        edit_row.setContentsMargins(8, 4, 8, 4)
+        edit_row.setSpacing(6)
+
+        edit_row.addWidget(QLabel("Layer:"))
+        self.combo_edit_layer = QComboBox()
+        self.combo_edit_layer.addItem("ILM (Upper)", "ilm")
+        self.combo_edit_layer.addItem("BM (Lower)", "bm")
+        self.combo_edit_layer.currentIndexChanged.connect(self._on_edit_layer_changed)
+        edit_row.addWidget(self.combo_edit_layer)
+
+        edit_row.addWidget(QLabel("Tool:"))
+        self.combo_edit_tool = QComboBox()
+        self.combo_edit_tool.addItem("Smooth Brush", "brush")
+        self.combo_edit_tool.addItem("Control Points (Spline)", "points")
+        self.combo_edit_tool.currentIndexChanged.connect(self._on_edit_tool_changed)
+        edit_row.addWidget(self.combo_edit_tool)
+
+        self.btn_undo = QPushButton("Undo")
+        self.btn_undo.setToolTip("Undo last contour edit (Ctrl+Z)")
+        self.btn_undo.setEnabled(False)
+        self.btn_undo.clicked.connect(self.undo_contour_edit)
+        edit_row.addWidget(self.btn_undo)
+
+        self.btn_redo = QPushButton("Redo")
+        self.btn_redo.setToolTip("Redo contour edit (Ctrl+Y)")
+        self.btn_redo.setEnabled(False)
+        self.btn_redo.clicked.connect(self.redo_contour_edit)
+        edit_row.addWidget(self.btn_redo)
+
+        self.btn_restore_heyex = QPushButton("Restore HEYEX (Slice)")
+        self.btn_restore_heyex.setToolTip(
+            "Restore original read-only Heidelberg HEYEX ILM/BM segmentation on this slice"
+        )
+        self.btn_restore_heyex.clicked.connect(self.restore_current_slice_heyex)
+        edit_row.addWidget(self.btn_restore_heyex)
+
+        edit_row.addStretch(1)
+        self.lbl_edit_hint = QLabel("Drag on B-scan to adjust · Read-only source")
+        self.lbl_edit_hint.setObjectName("MutedLabel")
+        edit_row.addWidget(self.lbl_edit_hint)
+
+        self.lbl_provenance_pill = QLabel("HEYEX Original")
+        self.lbl_provenance_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        edit_row.addWidget(self.lbl_provenance_pill)
+
+        self.edit_bar.setVisible(False)
+        ctrl_vbox.addWidget(self.edit_bar)
+
+        # Row 2: Horizontal Window Slider + Volumetric/Range Pin ROI Selector
         win_row = QHBoxLayout()
-        win_row.setSpacing(8)
+        win_row.setSpacing(6)
         win_row.addWidget(QLabel("Window X:"))
 
         self.slider_window = QSlider(Qt.Orientation.Horizontal)
@@ -236,13 +436,46 @@ class OCTViewerWidget(QWidget):
 
         self.lbl_window_pos = QLabel("X: —")
         self.lbl_window_pos.setObjectName("MutedLabel")
-        self.lbl_window_pos.setMinimumWidth(145)
+        self.lbl_window_pos.setMinimumWidth(135)
         win_row.addWidget(self.lbl_window_pos)
+
+        self.combo_pin_scope = QComboBox()
+        self.combo_pin_scope.addItem("Active Slice", "slice")
+        self.combo_pin_scope.addItem("All Slices (Volume)", "volume")
+        self.combo_pin_scope.addItem("Slice Range...", "range")
+        self.combo_pin_scope.setToolTip(
+            "Choose whether Pin ROI applies to the active B-scan, all slices in the volume, or a slice range"
+        )
+        self.combo_pin_scope.setEnabled(False)
+        self.combo_pin_scope.currentIndexChanged.connect(self._on_pin_scope_changed)
+        win_row.addWidget(self.combo_pin_scope)
+
+        self.lbl_roi_range = QLabel("Sl:")
+        self.lbl_roi_range.setVisible(False)
+        win_row.addWidget(self.lbl_roi_range)
+
+        self.spin_roi_start = QSpinBox()
+        self.spin_roi_start.setRange(1, 1)
+        self.spin_roi_start.setFixedWidth(54)
+        self.spin_roi_start.setVisible(False)
+        win_row.addWidget(self.spin_roi_start)
+
+        self.lbl_roi_dash = QLabel("–")
+        self.lbl_roi_dash.setVisible(False)
+        win_row.addWidget(self.lbl_roi_dash)
+
+        self.spin_roi_end = QSpinBox()
+        self.spin_roi_end.setRange(1, 1)
+        self.spin_roi_end.setFixedWidth(54)
+        self.spin_roi_end.setVisible(False)
+        win_row.addWidget(self.spin_roi_end)
 
         self.btn_pin_roi = QPushButton("Pin ROI (R)")
         self.btn_pin_roi.setObjectName("AccentButton")
         self.btn_pin_roi.setEnabled(False)
-        self.btn_pin_roi.setToolTip("Save current horizontal window as a named custom ROI on this slice")
+        self.btn_pin_roi.setToolTip(
+            "Pin current horizontal window as a named ROI on the selected slice scope (Shortcut: R)"
+        )
         self.btn_pin_roi.clicked.connect(self.pin_current_window_as_roi)
         win_row.addWidget(self.btn_pin_roi)
 
@@ -290,11 +523,45 @@ class OCTViewerWidget(QWidget):
             for line in win.lines:
                 line.setPen(pg.mkPen(p.window_border, width=2.0))
 
+        # SLO overlay pens
+        self.slo_all_lines.setPen(pg.mkPen(34, 197, 94, 130, width=1.1))
+        self.slo_roi_lines.setPen(pg.mkPen(245, 158, 11, 210, width=2.8))
+        self.slo_active_line.setPen(pg.mkPen("#00E5FF", width=2.3))
+        self.slo_active_start_dot.setBrush(pg.mkBrush("#00E5FF"))
+        self.slo_active_start_dot.setPen(pg.mkPen("#0F172A", width=1.2))
+        self.slo_window_line.setPen(pg.mkPen("#A855F7", width=4.2))
+
+        self._update_edit_preview_style()
         self._redraw_current_slice()
 
     # ------------------------------------------------------------------
     # Public Data & Settings API
     # ------------------------------------------------------------------
+
+    def set_operator_id(self, operator_id: str) -> None:
+        self._operator_id = operator_id.strip()
+
+    @property
+    def is_edit_mode(self) -> bool:
+        return self._edit_mode
+
+    def set_edit_mode(self, enabled: bool) -> None:
+        if self._series is None:
+            enabled = False
+        if self.btn_edit_mode.isChecked() != enabled:
+            self.btn_edit_mode.setChecked(enabled)
+        else:
+            self._on_edit_mode_toggled(enabled)
+
+    def set_edit_layer(self, layer: str) -> None:
+        idx = self.combo_edit_layer.findData(layer)
+        if idx >= 0:
+            self.combo_edit_layer.setCurrentIndex(idx)
+
+    def set_edit_tool(self, tool: str) -> None:
+        idx = self.combo_edit_tool.findData(tool)
+        if idx >= 0:
+            self.combo_edit_tool.setCurrentIndex(idx)
 
     def set_data(
         self,
@@ -306,9 +573,18 @@ class OCTViewerWidget(QWidget):
         self._series = series
         self._analysis = analysis
 
+        if is_new_series:
+            self._undo_stack.clear()
+            self._control_points.clear()
+            self._dragging_knot_idx = None
+            if self._edit_mode:
+                self.btn_edit_mode.setChecked(False)
+
         if series is None or analysis is None or series.num_slices == 0:
             self._width_px = 0
             self._height_px = 0
+            self._slo_segments = []
+            self._fundus_shape = (0, 0)
             self.bscan_image.clear()
             self.ilm_curve.setData([], [])
             self.bm_curve.setData([], [])
@@ -317,8 +593,11 @@ class OCTViewerWidget(QWidget):
             self.slider_slice.setEnabled(False)
             self.slider_window.setEnabled(False)
             self.btn_pin_roi.setEnabled(False)
+            self.combo_pin_scope.setEnabled(False)
+            self.btn_edit_mode.setEnabled(False)
             self.lbl_slice_counter.setText("0 / 0")
             self._set_quality_badge("UNSEGMENTED", "No series loaded")
+            self._update_edit_buttons()
             return
 
         n = series.num_slices
@@ -335,23 +614,47 @@ class OCTViewerWidget(QWidget):
         self.slider_slice.setEnabled(n > 1)
         self.slider_slice.blockSignals(False)
 
+        # Configure range spinboxes cleanly on new series
+        self.spin_roi_start.blockSignals(True)
+        self.spin_roi_end.blockSignals(True)
+        self.spin_roi_start.setRange(1, max(1, n))
+        self.spin_roi_end.setRange(1, max(1, n))
+        if is_new_series:
+            self.spin_roi_start.setValue(1)
+            self.spin_roi_end.setValue(max(1, n))
+        self.spin_roi_start.blockSignals(False)
+        self.spin_roi_end.blockSignals(False)
+
         self.slider_window.setEnabled(True)
         self.btn_pin_roi.setEnabled(True)
+        self.combo_pin_scope.setEnabled(True)
+        self.btn_edit_mode.setEnabled(True)
 
-        # Update Fundus panel
-        if series.fundus_image is not None and self._show_fundus:
+        # Update Fundus panel & precompute B-scan scan-line segments in SLO pixels
+        if series.fundus_image is not None:
             f_u8 = normalize_slice_uint8(series.fundus_image)
-            self.fundus_image.setImage(f_u8, autoLevels=True)
-            self.fundus_plot.autoRange()
-            self.fundus_frame.setVisible(True)
+            self._fundus_shape = (int(f_u8.shape[0]), int(f_u8.shape[1]))
+            self._slo_segments = compute_volume_slo_segments(
+                series.bscan_positions, self._fundus_shape
+            )
+            if is_new_series:
+                self.fundus_image.setImage(f_u8, autoLevels=True)
+                self.fundus_plot.autoRange()
+            self.fundus_frame.setVisible(self._show_fundus)
         else:
+            self._fundus_shape = (0, 0)
+            self._slo_segments = []
             self.fundus_frame.setVisible(False)
 
         self._height_px, self._width_px = series.slices[self._slice_idx].shape[:2]
         if is_new_series:
             self._reset_window_to_center()
 
+        if self._edit_mode and self._edit_tool == "points":
+            self._refresh_control_points_from_active_layer()
+
         self._redraw_current_slice(auto_range=is_new_series)
+        self._update_edit_buttons()
         self.slice_changed.emit(self._slice_idx)
 
     def set_display_options(
@@ -363,6 +666,7 @@ class OCTViewerWidget(QWidget):
         show_fundus: bool,
         anatomical_scale: bool,
         window_width_pct: int,
+        show_scan_lines: bool = True,
     ) -> None:
         width_changed = window_width_pct != self._window_width_pct
         scale_changed = anatomical_scale != self._anatomical_scale
@@ -370,6 +674,7 @@ class OCTViewerWidget(QWidget):
         self._show_sectors = show_sectors
         self._show_window = show_window
         self._show_fundus = show_fundus
+        self._show_scan_lines = show_scan_lines
         self._anatomical_scale = anatomical_scale
         self._window_width_pct = max(5, min(50, int(window_width_pct)))
 
@@ -391,7 +696,10 @@ class OCTViewerWidget(QWidget):
         self.slider_slice.blockSignals(True)
         self.slider_slice.setValue(clamped)
         self.slider_slice.blockSignals(False)
+        if self._edit_mode and self._edit_tool == "points":
+            self._refresh_control_points_from_active_layer()
         self._redraw_current_slice()
+        self._update_edit_buttons()
         self.slice_changed.emit(clamped)
 
     def step_slice(self, delta: int) -> None:
@@ -399,10 +707,12 @@ class OCTViewerWidget(QWidget):
             self.set_slice(self._slice_idx + delta)
 
     def jump_to_roi(self, roi: CustomROI) -> None:
-        """Jump to a custom ROI's slice and align the sliding window to its horizontal span."""
+        """Jump to a custom ROI (staying on current slice if already covered) and align sliding window."""
         if self._series is None:
             return
-        self.set_slice(roi.slice_idx)
+        if not roi.covers_slice(self._slice_idx, self._series.num_slices):
+            s0, _s1 = roi.effective_slice_range(self._series.num_slices)
+            self.set_slice(s0)
         self._set_window_bounds(roi.x_start_px, roi.x_end_px)
 
     @property
@@ -421,7 +731,18 @@ class OCTViewerWidget(QWidget):
         if self._series is None or self._width_px <= 0:
             return
         xs, xe = self.current_window_bounds()
-        self.pin_roi_requested.emit(self._slice_idx, xs, xe)
+        scope = str(self.combo_pin_scope.currentData() or "slice")
+        n = self._series.num_slices
+        if scope == "volume":
+            s_start, s_end = 0, max(0, n - 1)
+        elif scope == "range":
+            v0 = self.spin_roi_start.value() - 1
+            v1 = self.spin_roi_end.value() - 1
+            s_start = max(0, min(n - 1, min(v0, v1)))
+            s_end = max(s_start, min(n - 1, max(v0, v1)))
+        else:
+            s_start = s_end = self._slice_idx
+        self.pin_roi_requested.emit(scope, s_start, s_end, xs, xe)
 
     def reset_view(self) -> None:
         if self._series is None or self._width_px <= 0:
@@ -432,12 +753,448 @@ class OCTViewerWidget(QWidget):
         self._autorange_profile_y()
 
     def export_annotated_png(self, output_path: str | Path) -> Path:
-        """Render the complete viewer widget (B-scan, overlays, sliders, profile) to a crisp PNG."""
+        """Render the complete viewer widget (B-scan, overlays, profile) to a crisp PNG."""
         target = Path(output_path)
         target.parent.mkdir(parents=True, exist_ok=True)
         pixmap = self.vert_splitter.grab()
         pixmap.save(str(target), "PNG")
         return target
+
+    def click_fundus_at(self, x_px: float, y_px: float) -> int | None:
+        """Programmatic helper matching Fundus SLO click-to-navigate behavior."""
+        if self._series is None or not self._slo_segments:
+            return None
+        w = self._fundus_shape[1] if len(self._fundus_shape) >= 2 else 768
+        tol = max(16.0, 0.03 * float(w))
+        nearest = find_nearest_slice_on_slo(x_px, y_px, self._slo_segments, max_distance_px=tol)
+        if nearest is not None:
+            self.set_slice(nearest)
+        return nearest
+
+    # ------------------------------------------------------------------
+    # Manual ILM/BM Contour Editing + Undo/Redo + Restore HEYEX
+    # ------------------------------------------------------------------
+
+    def _on_pin_scope_changed(self) -> None:
+        is_range = str(self.combo_pin_scope.currentData() or "slice") == "range"
+        self.lbl_roi_range.setVisible(is_range)
+        self.spin_roi_start.setVisible(is_range)
+        self.lbl_roi_dash.setVisible(is_range)
+        self.spin_roi_end.setVisible(is_range)
+
+    def _on_edit_mode_toggled(self, checked: bool) -> None:
+        if self._series is None:
+            checked = False
+        self._edit_mode = bool(checked)
+        self.edit_bar.setVisible(self._edit_mode)
+        self.bscan_plot.set_edit_mode(self._edit_mode)
+        self.bscan_window.setMovable(not self._edit_mode)
+
+        if self._edit_mode:
+            # Force contours visible while editing so edits are always seen live
+            self._show_contours = True
+            if self._edit_tool == "points":
+                self._refresh_control_points_from_active_layer()
+            self._update_edit_preview_style()
+        else:
+            self.edit_preview_curve.setVisible(False)
+            self.edit_knots_scatter.setVisible(False)
+            self._dragging_knot_idx = None
+
+        self._update_edit_buttons()
+        self._redraw_current_slice()
+
+    def _on_edit_layer_changed(self) -> None:
+        self._edit_layer = str(self.combo_edit_layer.currentData() or "ilm")
+        self._update_edit_preview_style()
+        if self._edit_mode and self._edit_tool == "points":
+            self._refresh_control_points_from_active_layer()
+            self._draw_control_points()
+
+    def _on_edit_tool_changed(self) -> None:
+        self._edit_tool = str(self.combo_edit_tool.currentData() or "brush")
+        if self._edit_mode and self._edit_tool == "points":
+            self._refresh_control_points_from_active_layer()
+            self._draw_control_points()
+            self.lbl_edit_hint.setText("Drag knots · Click: + · Right-click: −")
+            self.lbl_edit_hint.setToolTip(
+                "Drag control knots to reshape · Left-click adds knot · Right-click knot removes"
+            )
+        else:
+            self.edit_knots_scatter.setVisible(False)
+            self.lbl_edit_hint.setText("Drag on B-scan to adjust · Read-only source")
+            self.lbl_edit_hint.setToolTip(
+                "Drag smoothly along the B-scan to reshape the active contour; original HEYEX/.e2e files remain strictly read-only"
+            )
+
+    def _update_edit_preview_style(self) -> None:
+        p = self._palette
+        color = p.ilm_color if self._edit_layer == "ilm" else p.bm_color
+        self.edit_preview_curve.setPen(pg.mkPen(color, width=2.8, style=Qt.PenStyle.DashLine))
+        self.edit_knots_scatter.setBrush(pg.mkBrush("#FFFFFF"))
+        self.edit_knots_scatter.setPen(pg.mkPen(color, width=2.2))
+
+    def _active_layer_array(self) -> np.ndarray | None:
+        if self._series is None:
+            return None
+        arr_list = (
+            self._series.contours.ilm if self._edit_layer == "ilm" else self._series.contours.bm
+        )
+        if 0 <= self._slice_idx < len(arr_list):
+            arr = arr_list[self._slice_idx]
+            return None if arr is None else np.asarray(arr, dtype=np.float32).copy()
+        return None
+
+    def _refresh_control_points_from_active_layer(self) -> None:
+        if self._series is None or self._width_px <= 0 or self._height_px <= 0:
+            self._control_points = []
+            return
+        curve = self._active_layer_array()
+        default_frac = 0.38 if self._edit_layer == "ilm" else 0.54
+        self._control_points = sample_control_points(
+            curve,
+            self._width_px,
+            self._height_px,
+            num_knots=9,
+            default_y_frac=default_frac,
+        )
+
+    def _draw_control_points(self) -> None:
+        if not self._edit_mode or self._edit_tool != "points" or not self._control_points:
+            self.edit_knots_scatter.setVisible(False)
+            return
+        xs = [pt[0] for pt in self._control_points]
+        ys = [pt[1] for pt in self._control_points]
+        self.edit_knots_scatter.setData(xs, ys)
+        self.edit_knots_scatter.setVisible(True)
+
+    def _commit_layer_edit(self, layer: str, before: np.ndarray | None, after: np.ndarray | None) -> None:
+        if self._series is None:
+            return
+        was_mod = self._series.contours.is_slice_modified(self._slice_idx)
+        self._series.contours.set_slice_contour(
+            self._slice_idx,
+            layer,
+            after,
+            operator_id=self._operator_id,
+        )
+        self._series.summary.has_contours = self._series.contours.has_valid_retinal_bounds()
+        self._undo_stack.push(
+            ContourEditCommand(
+                slice_idx=self._slice_idx,
+                layer=layer,
+                before=None if before is None else before.copy(),
+                after=None if after is None else after.copy(),
+                was_modified_before=was_mod,
+            )
+        )
+        self._update_edit_buttons()
+        self.contours_edited.emit(self._slice_idx)
+
+    def _on_edit_mouse_pressed(self, x_px: float, y_px: float, button: int) -> None:
+        if not self._edit_mode or self._series is None or self._width_px <= 0:
+            return
+        cx = float(np.clip(x_px, 0.0, self._width_px - 1))
+        cy = float(np.clip(y_px, 0.0, self._height_px - 1))
+
+        if self._edit_tool == "brush":
+            if button != 1:
+                return
+            self._brush_xs = [cx]
+            self._brush_ys = [cy]
+            self.edit_preview_curve.setData([cx], [cy])
+            self.edit_preview_curve.setVisible(True)
+            return
+
+        # Control Points (PCHIP Spline) tool
+        if not self._control_points:
+            self._refresh_control_points_from_active_layer()
+
+        # Find closest knot using view-relative hit radius
+        xr, yr = self.bscan_plot.viewRange()
+        rx = max(12.0, 0.025 * abs(xr[1] - xr[0]))
+        ry = max(12.0, 0.04 * abs(yr[1] - yr[0]))
+        hit_idx: int | None = None
+        best_norm = 1.0
+        for idx, (kx, ky) in enumerate(self._control_points):
+            d_norm = math.hypot((cx - kx) / rx, (cy - ky) / ry)
+            if d_norm <= best_norm:
+                best_norm = d_norm
+                hit_idx = idx
+
+        if button == 2:
+            # Right-click deletes a control knot (minimum 3 knots preserved)
+            if hit_idx is not None and len(self._control_points) > 3:
+                before = self._active_layer_array()
+                self._control_points.pop(hit_idx)
+                new_curve = evaluate_pchip_spline(
+                    self._control_points, self._width_px, self._height_px
+                )
+                self._draw_control_points()
+                self._commit_layer_edit(self._edit_layer, before, new_curve)
+            return
+
+        self._knots_before_drag = self._active_layer_array()
+        if hit_idx is not None:
+            self._dragging_knot_idx = hit_idx
+            self._control_points[hit_idx] = (cx, cy)
+        else:
+            # Add new knot at clicked position and drag it immediately
+            self._control_points.append((cx, cy))
+            self._control_points.sort(key=lambda pt: pt[0])
+            self._dragging_knot_idx = next(
+                (i for i, pt in enumerate(self._control_points) if pt == (cx, cy)),
+                len(self._control_points) - 1,
+            )
+        self._preview_spline_from_knots()
+
+    def _on_edit_mouse_moved(self, x_px: float, y_px: float) -> None:
+        if not self._edit_mode or self._series is None or self._width_px <= 0:
+            return
+        cx = float(np.clip(x_px, 0.0, self._width_px - 1))
+        cy = float(np.clip(y_px, 0.0, self._height_px - 1))
+
+        if self._edit_tool == "brush":
+            self._brush_xs.append(cx)
+            self._brush_ys.append(cy)
+            self.edit_preview_curve.setData(self._brush_xs, self._brush_ys)
+            return
+
+        if self._dragging_knot_idx is not None and 0 <= self._dragging_knot_idx < len(
+            self._control_points
+        ):
+            self._control_points[self._dragging_knot_idx] = (cx, cy)
+            self._preview_spline_from_knots()
+
+    def _on_edit_mouse_released(self, x_px: float, y_px: float) -> None:
+        if not self._edit_mode or self._series is None or self._width_px <= 0:
+            return
+
+        if self._edit_tool == "brush":
+            if math.isfinite(x_px) and math.isfinite(y_px):
+                self._brush_xs.append(float(np.clip(x_px, 0.0, self._width_px - 1)))
+                self._brush_ys.append(float(np.clip(y_px, 0.0, self._height_px - 1)))
+            self.edit_preview_curve.setVisible(False)
+            if not self._brush_xs:
+                return
+            before = self._active_layer_array()
+            updated = apply_smooth_brush(
+                before,
+                self._brush_xs,
+                self._brush_ys,
+                self._width_px,
+                self._height_px,
+            )
+            self._brush_xs.clear()
+            self._brush_ys.clear()
+            self._commit_layer_edit(self._edit_layer, before, updated)
+            return
+
+        if self._dragging_knot_idx is not None:
+            self._dragging_knot_idx = None
+            self.edit_preview_curve.setVisible(False)
+            self._control_points.sort(key=lambda pt: pt[0])
+            new_curve = evaluate_pchip_spline(
+                self._control_points, self._width_px, self._height_px
+            )
+            before = self._knots_before_drag
+            self._knots_before_drag = None
+            self._draw_control_points()
+            self._commit_layer_edit(self._edit_layer, before, new_curve)
+
+    def _preview_spline_from_knots(self) -> None:
+        self._draw_control_points()
+        preview = evaluate_pchip_spline(self._control_points, self._width_px, self._height_px)
+        self.edit_preview_curve.setData(np.arange(self._width_px, dtype=np.float64), preview)
+        self.edit_preview_curve.setVisible(True)
+
+    def undo_contour_edit(self) -> bool:
+        """Undo the most recent manual ILM/BM edit (`Ctrl+Z`)."""
+        if self._series is None or not self._undo_stack.can_undo:
+            return False
+        cmd = self._undo_stack.pop_undo()
+        if cmd is None:
+            return False
+        self._series.contours.set_slice_contour(
+            cmd.slice_idx,
+            cmd.layer,
+            cmd.before,
+            operator_id=self._operator_id,
+        )
+        self._series.summary.has_contours = self._series.contours.has_valid_retinal_bounds()
+        if cmd.slice_idx != self._slice_idx:
+            self.set_slice(cmd.slice_idx)
+        elif self._edit_mode and self._edit_tool == "points":
+            self._refresh_control_points_from_active_layer()
+        self._update_edit_buttons()
+        self.contours_edited.emit(cmd.slice_idx)
+        return True
+
+    def redo_contour_edit(self) -> bool:
+        """Redo a previously undone manual ILM/BM edit (`Ctrl+Y`)."""
+        if self._series is None or not self._undo_stack.can_redo:
+            return False
+        cmd = self._undo_stack.pop_redo()
+        if cmd is None:
+            return False
+        self._series.contours.set_slice_contour(
+            cmd.slice_idx,
+            cmd.layer,
+            cmd.after,
+            operator_id=self._operator_id,
+        )
+        self._series.summary.has_contours = self._series.contours.has_valid_retinal_bounds()
+        if cmd.slice_idx != self._slice_idx:
+            self.set_slice(cmd.slice_idx)
+        elif self._edit_mode and self._edit_tool == "points":
+            self._refresh_control_points_from_active_layer()
+        self._update_edit_buttons()
+        self.contours_edited.emit(cmd.slice_idx)
+        return True
+
+    def restore_current_slice_heyex(self) -> bool:
+        """Restore the active slice back to its original read-only HEYEX segmentation."""
+        if self._series is None:
+            return False
+        s_idx = self._slice_idx
+        cset = self._series.contours
+        if not cset.is_slice_modified(s_idx):
+            return False
+
+        old_ilm = None if (s_idx >= len(cset.ilm) or cset.ilm[s_idx] is None) else cset.ilm[s_idx].copy()
+        old_bm = None if (s_idx >= len(cset.bm) or cset.bm[s_idx] is None) else cset.bm[s_idx].copy()
+        cset.restore_slice(s_idx)
+        new_ilm = None if (s_idx >= len(cset.ilm) or cset.ilm[s_idx] is None) else cset.ilm[s_idx].copy()
+        new_bm = None if (s_idx >= len(cset.bm) or cset.bm[s_idx] is None) else cset.bm[s_idx].copy()
+
+        # Record undoable commands for whichever layer changed
+        if not (old_ilm is None and new_ilm is None):
+            self._undo_stack.push(ContourEditCommand(s_idx, "ilm", old_ilm, new_ilm, True))
+        if not (old_bm is None and new_bm is None):
+            self._undo_stack.push(ContourEditCommand(s_idx, "bm", old_bm, new_bm, True))
+
+        self._series.summary.has_contours = cset.has_valid_retinal_bounds()
+        if self._edit_mode and self._edit_tool == "points":
+            self._refresh_control_points_from_active_layer()
+        self._update_edit_buttons()
+        self.contours_edited.emit(s_idx)
+        return True
+
+    def _update_edit_buttons(self) -> None:
+        self.btn_undo.setEnabled(self._undo_stack.can_undo)
+        self.btn_redo.setEnabled(self._undo_stack.can_redo)
+        if self._series is None:
+            self.btn_restore_heyex.setEnabled(False)
+            self.lbl_provenance_pill.setText("No Data")
+            return
+
+        cset = self._series.contours
+        is_curr_mod = cset.is_slice_modified(self._slice_idx)
+        self.btn_restore_heyex.setEnabled(is_curr_mod)
+
+        p = self._palette
+        n_mod = len(cset.modified_slices)
+        if n_mod > 0:
+            self.lbl_provenance_pill.setText(
+                f"Manual Corrected ({n_mod} sl)" if cset.original_source == "heyex" else f"Manual ({n_mod} sl)"
+            )
+            self.lbl_provenance_pill.setStyleSheet(
+                f"background-color: {p.warn_bg}; color: {p.warn_fg}; border-radius: 10px; "
+                f"padding: 2px 10px; font-size: 10px; font-weight: 700;"
+            )
+        else:
+            lbl = "HEYEX Original" if cset.has_valid_retinal_bounds() else "Unsegmented"
+            self.lbl_provenance_pill.setText(lbl)
+            self.lbl_provenance_pill.setStyleSheet(
+                f"background-color: {p.ok_bg}; color: {p.ok_fg}; border-radius: 10px; "
+                f"padding: 2px 10px; font-size: 10px; font-weight: 700;"
+            )
+
+    # ------------------------------------------------------------------
+    # Interactive Fundus (SLO) Overlay & Click-to-Navigate
+    # ------------------------------------------------------------------
+
+    def _on_fundus_clicked(self, ev) -> None:
+        if (
+            self._series is None
+            or not self._slo_segments
+            or ev.button() != Qt.MouseButton.LeftButton
+        ):
+            return
+        scene_pt = ev.scenePos()
+        if not self.fundus_plot.plotItem.vb.sceneBoundingRect().contains(scene_pt):
+            return
+        view_pt = self.fundus_plot.plotItem.vb.mapSceneToView(scene_pt)
+        self.click_fundus_at(float(view_pt.x()), float(view_pt.y()))
+
+    def _redraw_fundus_overlays(self) -> None:
+        if (
+            self._series is None
+            or self._series.fundus_image is None
+            or not self._show_scan_lines
+            or not self._slo_segments
+        ):
+            self.slo_all_lines.setData([], [])
+            self.slo_roi_lines.setData([], [])
+            self.slo_active_line.setData([], [])
+            self.slo_active_start_dot.setData([], [])
+            self.slo_window_line.setData([], [])
+            self.lbl_fundus_hint.setVisible(False)
+            return
+
+        # 1. All volume B-scan lines (single batched connect='pairs' curve)
+        all_x: list[float] = []
+        all_y: list[float] = []
+        valid_count = 0
+        for seg in self._slo_segments:
+            if seg is None:
+                continue
+            valid_count += 1
+            all_x.extend([seg[0][0], seg[1][0]])
+            all_y.extend([seg[0][1], seg[1][1]])
+        self.slo_all_lines.setData(all_x, all_y)
+        self.lbl_fundus_hint.setVisible(valid_count > 1)
+
+        # 2. Pinned Custom ROI projections across every covered slice
+        roi_x: list[float] = []
+        roi_y: list[float] = []
+        if self._analysis is not None and self._width_px > 0:
+            for roi in self._analysis.custom_rois:
+                s0, s1 = roi.effective_slice_range(self._series.num_slices)
+                for s_idx in range(s0, s1 + 1):
+                    if 0 <= s_idx < len(self._slo_segments):
+                        seg = self._slo_segments[s_idx]
+                        if seg is None:
+                            continue
+                        p0, p1 = project_interval_on_segment(
+                            seg, roi.x_start_px, roi.x_end_px, self._width_px
+                        )
+                        roi_x.extend([p0[0], p1[0]])
+                        roi_y.extend([p0[1], p1[1]])
+        self.slo_roi_lines.setData(roi_x, roi_y)
+
+        # 3. Highlighted active B-scan + start orientation dot (x=0 -> x=W) + sliding window span
+        active_seg = (
+            self._slo_segments[self._slice_idx]
+            if 0 <= self._slice_idx < len(self._slo_segments)
+            else None
+        )
+        if active_seg is not None:
+            self.slo_active_line.setData(
+                [active_seg[0][0], active_seg[1][0]],
+                [active_seg[0][1], active_seg[1][1]],
+            )
+            self.slo_active_start_dot.setData([active_seg[0][0]], [active_seg[0][1]])
+            if self._show_window and self._width_px > 0:
+                xs, xe = self.current_window_bounds()
+                w0, w1 = project_interval_on_segment(active_seg, xs, xe, self._width_px)
+                self.slo_window_line.setData([w0[0], w1[0]], [w0[1], w1[1]])
+            else:
+                self.slo_window_line.setData([], [])
+        else:
+            self.slo_active_line.setData([], [])
+            self.slo_active_start_dot.setData([], [])
+            self.slo_window_line.setData([], [])
 
     # ------------------------------------------------------------------
     # Internal Drawing & Synchronization
@@ -447,7 +1204,6 @@ class OCTViewerWidget(QWidget):
         if self._series is not None and self._anatomical_scale:
             ps = self._series.pixel_spacing
             if ps and len(ps) >= 2 and ps[0] > 0 and ps[1] > 0:
-                # PyQtGraph ratio = y_unit / x_unit -> stretching X by spacing_x / spacing_z
                 self.bscan_plot.setAspectLocked(True, ratio=ps[1] / ps[0])
                 return
         self.bscan_plot.setAspectLocked(False)
@@ -501,6 +1257,12 @@ class OCTViewerWidget(QWidget):
             self.bm_curve.setData([], [])
             self.bm_curve.setVisible(False)
 
+        # Control points overlay when active
+        if self._edit_mode and self._edit_tool == "points":
+            self._draw_control_points()
+        else:
+            self.edit_knots_scatter.setVisible(False)
+
         # Sectors Overlay on both B-scan and Thickness Profile
         p = self._palette
         if self._show_sectors and sl_analysis.sectors:
@@ -544,9 +1306,9 @@ class OCTViewerWidget(QWidget):
                 self.bscan_plot.addItem(txt)
                 self._sector_labels.append(txt)
 
-        # Pinned Custom ROIs on the active slice
+        # Pinned Custom ROIs covering the active slice (single-slice, range, or full volume)
         for roi in self._analysis.custom_rois:
-            if roi.slice_idx != s_idx:
+            if not roi.covers_slice(s_idx, self._series.num_slices):
                 continue
             r_band = pg.LinearRegionItem(
                 values=(roi.x_start_px, roi.x_end_px),
@@ -559,13 +1321,15 @@ class OCTViewerWidget(QWidget):
             self.bscan_plot.addItem(r_band)
             self._roi_items.append(r_band)
 
+            sl_st = roi.slice_stats.get(s_idx) or roi.stats
             val_s = (
-                f"{roi.stats.mean_um:.0f} µm"
-                if roi.stats and not math.isnan(roi.stats.mean_um)
+                f"{sl_st.mean_um:.0f} µm"
+                if sl_st and not math.isnan(sl_st.mean_um)
                 else "—"
             )
+            scope_tag = " [Vol]" if roi.scope == "volume" else (" [Rng]" if roi.scope == "range" else "")
             r_lbl = pg.TextItem(
-                text=f"{roi.name}: {val_s}",
+                text=f"{roi.name}{scope_tag}: {val_s}",
                 color="#FEF3C7",
                 fill=pg.mkBrush(180, 83, 9, 210),
                 anchor=(0.5, 1.0),
@@ -597,6 +1361,7 @@ class OCTViewerWidget(QWidget):
             self.bscan_plot.setXRange(0, self._width_px, padding=0.01)
             self.bscan_plot.setYRange(0, self._height_px, padding=0.02)
 
+        self._redraw_fundus_overlays()
         self._emit_window_stats()
 
     def _autorange_profile_y(self) -> None:
@@ -660,6 +1425,7 @@ class OCTViewerWidget(QWidget):
             self.slider_window.blockSignals(False)
         finally:
             self._syncing_window = False
+        self._redraw_fundus_overlays()
         self._emit_window_stats()
 
     def _on_slice_slider_changed(self, value: int) -> None:
