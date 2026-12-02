@@ -1,0 +1,86 @@
+name: Build macOS App (.dmg)
+
+on:
+  push:
+    tags:
+      - "v*"
+  pull_request:
+    paths:
+      - ".github/workflows/release-macos.yml"
+      - "packaging/**"
+      - "build_script.py"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional existing GitHub Release tag to attach the built .dmg to (e.g. v3.0.0)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build macOS App & DMG (Apple Silicon arm64)
+    runs-on: macos-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies and PyInstaller (keep opencv-python-headless)
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run linter and test suite before packaging
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          ruff check src tests app.py build_script.py
+          pytest -v
+
+      - name: Build OCToPy.app and OCToPy-macOS-arm64.dmg
+        run: python3 build_script.py --mode macos
+
+      - name: Verify app bundle, code signature, DMG, and smoke-test OCToPy.app
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          test -d "dist/OCToPy.app"
+          test -x "dist/OCToPy.app/Contents/MacOS/OCToPy"
+          test -f "dist/OCToPy-macOS-arm64.dmg"
+
+          ls -lh dist/OCToPy-macOS-arm64.dmg
+          codesign --verify --deep --strict --verbose=2 dist/OCToPy.app
+
+          echo "Smoke-testing OCToPy.app..."
+          dist/OCToPy.app/Contents/MacOS/OCToPy --smoke-test
+          echo "OCToPy.app passed smoke test cleanly!"
+
+      - name: Upload macOS DMG workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OCToPy-macos-arm64-dmg
+          path: dist/OCToPy-macOS-arm64.dmg
+
+      - name: Attach DMG to GitHub Release (on v* tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/OCToPy-macOS-arm64.dmg
+
+      - name: Attach DMG to existing GitHub Release (manual dispatch with release_tag)
+        if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ inputs.release_tag }}" dist/OCToPy-macOS-arm64.dmg --clobber
