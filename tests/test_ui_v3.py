@@ -151,3 +151,107 @@ def test_v3_manual_contour_edit_undo_redo_restore_and_project_save(qtbot, tmp_pa
 
     win._has_unsaved_edits = False
     win.close()
+
+
+def test_v31_selected_measurement_ui_workflow_and_live_reconstruction(qtbot, tmp_path: Path) -> None:
+    import shutil
+
+    from octopy.core.e2e_reader import load_e2e_file
+    from octopy.ui.dialogs import MeasurementAuditDialog
+
+    repo_root = Path(__file__).resolve().parents[1]
+    src_dir = tmp_path / "src_readonly"
+    proj_dir = tmp_path / "projects"
+    src_dir.mkdir()
+    proj_dir.mkdir()
+    e2e_path = src_dir / "sample_mouse.e2e"
+    shutil.copy2(repo_root / "Test_file.e2e", e2e_path)
+
+    cache = NASIndexCache(tmp_path / "cache.sqlite3")
+    settings = QSettings(str(tmp_path / "prefs.ini"), QSettings.Format.IniFormat)
+    win = MainWindow(cache=cache, settings=settings)
+    qtbot.addWidget(win)
+
+    series = load_e2e_file(e2e_path)[0]
+    win.load_series(series)
+    assert win._selected_measurement is None
+    assert not win.metrics_panel.sel_active_box.isVisible()
+
+    # 1. Select Volume Summary via KPI card button
+    win.metrics_panel.kpi_volume.btn_select.click()
+    assert win._selected_measurement is not None
+    assert win._selected_measurement.source_type == "volume_summary"
+    assert win.metrics_panel.kpi_volume.property("selected") is True
+
+    # 2. Select Active B-Scan via KPI card button
+    win.metrics_panel.kpi_slice.btn_select.click()
+    assert win._selected_measurement.source_type == "single_slice"
+    assert win._selected_measurement.slice_idx == win.viewer.current_slice_index
+
+    # 3. Select Sector 0 from Sectors table
+    win.select_final_sector(0)
+    assert win._selected_measurement.source_type == "sector"
+    assert win._selected_measurement.sector_idx == 0
+
+    # 4. Select Sliding Window via KPI card button -> auto-pins ROI with active scope & selects it!
+    win.viewer.set_slice(0)
+    slice_scope_idx = win.viewer.combo_pin_scope.findData("slice")
+    win.viewer.combo_pin_scope.setCurrentIndex(slice_scope_idx)
+    win.metrics_panel.kpi_window.btn_select.click()
+    assert len(win._custom_rois) == 1
+    assert win._selected_measurement.source_type == "custom_roi"
+    assert win._selected_measurement.roi_id == win._custom_rois[0].roi_id
+
+    # 5. Set experimental Timepoint, Reason, Note & switch primary metric to Median via UI controls
+    win.metrics_panel.edit_sel_timepoint.setText("D+6")
+    win.metrics_panel._on_selection_meta_edited()
+    win.metrics_panel.combo_sel_reason.setCurrentText("Excluded optic nerve head (ONH)")
+    win.metrics_panel.edit_sel_note.setText("Clean temporal span")
+    win.metrics_panel._on_selection_meta_edited()
+    med_idx = win.metrics_panel.combo_sel_metric.findData("median")
+    win.metrics_panel.combo_sel_metric.setCurrentIndex(med_idx)
+
+    assert win._selected_measurement.primary_metric == "median"
+    assert win._selected_measurement.timepoint_label == "D+6"
+    assert "D+6" in win._default_export_prefix()
+
+    # Save v3.1 project strictly outside source folder
+    saved_path = save_project_json(
+        proj_dir / "Mouse1_D+6.octopy.json",
+        win._series,
+        win._analysis,
+        custom_rois=win._custom_rois,
+        thresholds=win._thresholds,
+        num_sectors=win.sidebar.spin_sectors.value(),
+        window_width_pct=win.sidebar.spin_window_pct.value(),
+        operator_id="AG",
+        selected_measurement=win._selected_measurement,
+    )
+    win._has_unsaved_edits = False
+    win.close()
+
+    # 6. Colleague B opens the .octopy.json in a fresh MainWindow -> auto-relinks, jumps, highlights & verifies!
+    win2 = MainWindow(cache=cache, settings=settings)
+    qtbot.addWidget(win2)
+    assert win2.open_project_file(saved_path) is True
+    assert win2._selected_measurement is not None
+    assert win2._selected_measurement.source_type == "custom_roi"
+    assert win2._selected_measurement.primary_metric == "median"
+    assert win2._selected_measurement.timepoint_label == "D+6"
+    assert win2._measurement_verification.status == "verified"
+    assert "Verified" in win2.metrics_panel.lbl_sel_verif_pill.text()
+    assert win2.viewer.current_slice_index == 0
+    assert win2.viewer._selected_measurement is not None
+
+    # 7. Offline Read-Only Audit Dialog renders cleanly without raw OCT linked
+    loaded_proj = load_project_json(saved_path)
+    audit_dlg = MeasurementAuditDialog(project=loaded_proj, offline_mode=True, theme="dark")
+    qtbot.addWidget(audit_dlg)
+    summary_txt = audit_dlg.build_audit_summary_text()
+    assert "D+6" in summary_txt
+    assert "Excluded optic nerve head (ONH)" in summary_txt
+    assert "Offline Read-Only Audit" in summary_txt
+
+    win2._has_unsaved_edits = False
+    win2.close()
+

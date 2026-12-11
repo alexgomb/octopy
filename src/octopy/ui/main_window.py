@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt
@@ -21,7 +22,11 @@ from PySide6.QtWidgets import (
 )
 
 from octopy import APP_NAME, __version__
-from octopy.core.analysis import analyze_volume
+from octopy.core.analysis import (
+    analyze_volume,
+    resolve_selected_measurement,
+    verify_selected_measurement,
+)
 from octopy.core.e2e_reader import load_e2e_file
 from octopy.core.exporters import (
     ReadOnlySafetyError,
@@ -36,23 +41,29 @@ from octopy.core.heyex_binary import list_canonical_files, load_sdb_series, pars
 from octopy.core.models import (
     CustomROI,
     LongitudinalPoint,
+    MeasurementVerification,
     OCTSeriesData,
     PatientMetadata,
     QualityThresholds,
+    SelectedMeasurement,
     VolumeAnalysis,
 )
 from octopy.core.nas_index import NASIndexCache
 from octopy.core.project_io import (
     PROJECT_FILE_SUFFIX,
+    OCTProjectData,
     apply_project_to_series,
+    build_source_fingerprint,
+    build_subject_metadata,
     export_readonly_e2e_copy,
     load_project_json,
+    reconstruct_and_verify_selected_measurement,
     resolve_series_source_file,
     save_project_json,
 )
 from octopy.ui.batch_tab import BatchTabWidget
 from octopy.ui.branding import create_octopy_icon
-from octopy.ui.dialogs import AboutDialog, SettingsDialog
+from octopy.ui.dialogs import AboutDialog, MeasurementAuditDialog, SettingsDialog
 from octopy.ui.longitudinal_widget import LongitudinalTimelineWidget
 from octopy.ui.metrics_panel import MetricsPanelWidget
 from octopy.ui.sidebar import SidebarWidget
@@ -97,6 +108,12 @@ class MainWindow(QMainWindow):
         self._roi_counter: int = 0
         self._has_unsaved_edits: bool = False
         self._last_project_path: Path | None = None
+        self._selected_measurement: SelectedMeasurement | None = None
+        self._saved_selected_snapshot: SelectedMeasurement | None = None
+        self._measurement_verification: MeasurementVerification = MeasurementVerification(
+            status="none"
+        )
+        self._loaded_project: OCTProjectData | None = None
 
         self.setWindowTitle(f"{APP_NAME} v{__version__} — OCT & HEYEX Retinal Thickness Analyzer")
         self.resize(1400, 890)
@@ -167,7 +184,7 @@ class MainWindow(QMainWindow):
         self.viewer.pin_roi_requested.connect(self._on_pin_roi)
         self.viewer.contours_edited.connect(self._on_contours_edited)
 
-        self.metrics_panel = MetricsPanelWidget(parent=self)
+        self.metrics_panel = MetricsPanelWidget(theme=self._theme, parent=self)
         self.metrics_panel.roi_renamed.connect(self._on_roi_renamed)
         self.metrics_panel.roi_deleted.connect(self._on_roi_deleted)
         self.metrics_panel.roi_clicked.connect(self.viewer.jump_to_roi)
@@ -175,6 +192,16 @@ class MainWindow(QMainWindow):
         self.metrics_panel.export_xlsx_requested.connect(self.export_xlsx_dialog)
         self.metrics_panel.export_annotated_png_requested.connect(self.export_annotated_png_dialog)
         self.metrics_panel.export_volume_images_requested.connect(self.export_volume_images_dialog)
+        self.metrics_panel.select_volume_requested.connect(self.select_final_volume)
+        self.metrics_panel.select_slice_requested.connect(self.select_final_active_slice)
+        self.metrics_panel.select_window_requested.connect(self.select_final_sliding_window)
+        self.metrics_panel.select_sector_requested.connect(self.select_final_sector)
+        self.metrics_panel.select_roi_requested.connect(self.select_final_roi)
+        self.metrics_panel.clear_selection_requested.connect(self.clear_final_measurement)
+        self.metrics_panel.selection_metadata_changed.connect(self._on_selection_metadata_changed)
+        self.metrics_panel.focus_selection_requested.connect(self._focus_final_measurement)
+        self.metrics_panel.audit_selection_requested.connect(self.open_measurement_audit_dialog)
+        self.metrics_panel.save_project_requested.connect(self.save_project_dialog)
 
         self.right_splitter = QSplitter(Qt.Orientation.Vertical)
         self.right_splitter.addWidget(self.viewer)
@@ -403,6 +430,7 @@ class MainWindow(QMainWindow):
 
         self.sidebar.set_dark_mode(is_dark)
         self.viewer.apply_theme(self._theme)
+        self.metrics_panel.apply_theme(self._theme)
         self.longitudinal_widget.apply_theme(self._theme)
         self.act_toggle_theme.setText("Switch to Light Mode" if is_dark else "Switch to Dark Mode")
         self.act_toggle_theme.setIconText("Light Mode" if is_dark else "Dark Mode")
@@ -446,8 +474,8 @@ class MainWindow(QMainWindow):
             return True
         reply = QMessageBox.question(
             self,
-            "Unsaved Manual Edits",
-            "The current series has unsaved manual ILM/BM edits or ROIs.\n"
+            "Unsaved Changes",
+            "The current series has unsaved manual ILM/BM edits, ROIs, or a selected final measurement.\n"
             "Do you want to save a .octopy.json project before continuing?",
             QMessageBox.StandardButton.Save
             | QMessageBox.StandardButton.Discard
@@ -461,7 +489,7 @@ class MainWindow(QMainWindow):
         return True
 
     def load_series(self, series: OCTSeriesData, *, check_unsaved: bool = False) -> None:
-        """Set active OCT series, reset custom ROIs, run analysis, and refresh viewer & metrics."""
+        """Set active OCT series, reset custom ROIs & selection, run analysis, and refresh viewer & metrics."""
         if check_unsaved and not self._confirm_discard_unsaved_edits():
             return
         self._series = series
@@ -469,6 +497,10 @@ class MainWindow(QMainWindow):
         self._roi_counter = 0
         self._has_unsaved_edits = False
         self._last_project_path = None
+        self._selected_measurement = None
+        self._saved_selected_snapshot = None
+        self._measurement_verification = MeasurementVerification(status="none")
+        self._loaded_project = None
         if self._operator_id and not series.contours.operator_id:
             series.contours.operator_id = self._operator_id
         self.sidebar.update_metadata_card(series)
@@ -480,24 +512,67 @@ class MainWindow(QMainWindow):
             f"({series.num_slices} slices, {series.summary.status_badge})"
         )
 
+    @staticmethod
+    def _same_selection_locator(
+        a: SelectedMeasurement | None, b: SelectedMeasurement | None
+    ) -> bool:
+        if a is None or b is None:
+            return False
+        return (
+            a.source_type == b.source_type
+            and a.primary_metric == b.primary_metric
+            and a.slice_idx == b.slice_idx
+            and a.sector_idx == b.sector_idx
+            and a.roi_id == b.roi_id
+        )
+
+    def _refresh_verification_against_saved(self) -> None:
+        if self._saved_selected_snapshot is None:
+            self._measurement_verification = MeasurementVerification(status="none")
+            return
+        if self._selected_measurement is None:
+            self._measurement_verification = MeasurementVerification(status="none")
+            return
+        if self._same_selection_locator(self._saved_selected_snapshot, self._selected_measurement):
+            self._measurement_verification = verify_selected_measurement(
+                self._saved_selected_snapshot, self._selected_measurement
+            )
+        else:
+            self._measurement_verification = MeasurementVerification(status="none")
+
     def _recompute_analysis(self, reset_slice: bool = False) -> None:
         if self._series is None:
             self._analysis = None
+            self.viewer._selected_measurement = None
             self.viewer.set_data(None, None)
             self.metrics_panel.update_analysis(None, 0)
             return
 
         self._thresholds.exclude_flagged_from_summary = self.sidebar.chk_exclude_flagged.isChecked()
         num_sectors = self.sidebar.spin_sectors.value()
+        prev_selection = self._selected_measurement
         self._analysis = analyze_volume(
             self._series,
             num_sectors=num_sectors,
             thresholds=self._thresholds,
             custom_rois=self._custom_rois,
+            selected_measurement=prev_selection,
         )
         self._custom_rois = list(self._analysis.custom_rois)
 
+        if prev_selection is not None:
+            if self._analysis.selected_measurement is None:
+                self._selected_measurement = None
+                self._measurement_verification = MeasurementVerification(status="none")
+                self.show_status(
+                    "Cleared selected final measurement because its target ROI or sector no longer exists."
+                )
+            else:
+                self._selected_measurement = self._analysis.selected_measurement
+                self._refresh_verification_against_saved()
+
         target_slice = None if reset_slice else self.viewer.current_slice_index
+        self.viewer._selected_measurement = self._selected_measurement
         self.viewer.set_display_options(
             show_contours=self.sidebar.chk_contours.isChecked(),
             show_sectors=self.sidebar.chk_sectors.isChecked(),
@@ -508,7 +583,13 @@ class MainWindow(QMainWindow):
             show_scan_lines=self.sidebar.chk_scan_lines.isChecked(),
         )
         self.viewer.set_data(self._series, self._analysis, slice_idx=target_slice)
-        self.metrics_panel.update_analysis(self._analysis, self.viewer.current_slice_index)
+        self.metrics_panel.update_analysis(
+            self._analysis,
+            self.viewer.current_slice_index,
+            selected_measurement=self._selected_measurement,
+            verification=self._measurement_verification,
+            has_unsaved_decision=self._has_unsaved_edits,
+        )
         self.sidebar.update_metadata_card(self._series)
 
     def _on_controls_changed(self) -> None:
@@ -527,7 +608,13 @@ class MainWindow(QMainWindow):
 
     def _on_slice_changed(self, slice_idx: int) -> None:
         if self._analysis is not None:
-            self.metrics_panel.update_analysis(self._analysis, slice_idx)
+            self.metrics_panel.update_analysis(
+                self._analysis,
+                slice_idx,
+                selected_measurement=self._selected_measurement,
+                verification=self._measurement_verification,
+                has_unsaved_decision=self._has_unsaved_edits,
+            )
 
     def _on_window_changed(self, stats) -> None:
         self.metrics_panel.update_window_stats(stats)
@@ -535,7 +622,9 @@ class MainWindow(QMainWindow):
     def _on_contours_edited(self, slice_idx: int) -> None:
         if self._series is None:
             return
-        self._has_unsaved_edits = bool(self._series.contours.modified_slices)
+        self._has_unsaved_edits = bool(self._series.contours.modified_slices) or (
+            self._selected_measurement is not None and self._saved_selected_snapshot is None
+        )
         self._recompute_analysis(reset_slice=False)
         n_mod = len(self._series.contours.modified_slices)
         if n_mod > 0:
@@ -550,11 +639,11 @@ class MainWindow(QMainWindow):
     # Custom ROIs (single-slice, slice-range, or full-volume)
     # ------------------------------------------------------------------
 
-    def _on_pin_roi(
+    def _create_pinned_roi(
         self, scope: str, slice_start: int, slice_end: int, x_start: int, x_end: int
-    ) -> None:
+    ) -> CustomROI | None:
         if self._series is None:
-            return
+            return None
         self._roi_counter += 1
         roi = CustomROI(
             roi_id=str(uuid.uuid4())[:8],
@@ -571,6 +660,12 @@ class MainWindow(QMainWindow):
         self.metrics_panel.tables_tabs.setCurrentIndex(1)
         scope_txt = roi.slice_range_label(self._series.num_slices)
         self.show_status(f"Pinned {roi.name} ({scope_txt}, X: {x_start}–{x_end} px).")
+        return roi
+
+    def _on_pin_roi(
+        self, scope: str, slice_start: int, slice_end: int, x_start: int, x_end: int
+    ) -> None:
+        self._create_pinned_roi(scope, slice_start, slice_end, x_start, x_end)
 
     def _on_roi_renamed(self, roi_id: str, new_name: str) -> None:
         for roi in self._custom_rois:
@@ -584,11 +679,162 @@ class MainWindow(QMainWindow):
         self._recompute_analysis(reset_slice=False)
 
     # ------------------------------------------------------------------
+    # Official Final Measurement Decision & Audit (v3.1)
+    # ------------------------------------------------------------------
+
+    def _apply_final_selection(
+        self,
+        *,
+        source_type: str,
+        slice_idx: int | None = None,
+        sector_idx: int | None = None,
+        roi_id: str = "",
+    ) -> SelectedMeasurement | None:
+        if self._series is None or self._analysis is None:
+            return None
+        prev = self._selected_measurement
+        candidate = SelectedMeasurement(
+            source_type=source_type,
+            primary_metric=prev.primary_metric if prev is not None else "mean",
+            slice_idx=slice_idx,
+            sector_idx=sector_idx,
+            roi_id=roi_id,
+            timepoint_label=prev.timepoint_label if prev is not None else "",
+            reason_tag=prev.reason_tag if prev is not None else "",
+            note=prev.note if prev is not None else "",
+            operator_id=self._operator_id or self._series.contours.operator_id,
+            selected_at_utc=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        )
+        resolved = resolve_selected_measurement(self._analysis, candidate)
+        if resolved is None:
+            return None
+
+        self._selected_measurement = resolved
+        self._analysis.selected_measurement = resolved
+        self._has_unsaved_edits = True
+        self._refresh_verification_against_saved()
+        self.viewer.set_selected_measurement(resolved)
+        self.metrics_panel.update_analysis(
+            self._analysis,
+            self.viewer.current_slice_index,
+            selected_measurement=resolved,
+            verification=self._measurement_verification,
+            has_unsaved_decision=self._has_unsaved_edits,
+        )
+        self.show_status(
+            f"Final measurement set: ★ {resolved.formatted_primary()} ({resolved.source_label}) — "
+            "save .octopy.json to archive this decision."
+        )
+        return resolved
+
+    def select_final_volume(self) -> SelectedMeasurement | None:
+        return self._apply_final_selection(source_type="volume_summary")
+
+    def select_final_active_slice(self) -> SelectedMeasurement | None:
+        return self._apply_final_selection(
+            source_type="single_slice", slice_idx=self.viewer.current_slice_index
+        )
+
+    def select_final_sector(self, sector_idx: int) -> SelectedMeasurement | None:
+        return self._apply_final_selection(
+            source_type="sector",
+            slice_idx=self.viewer.current_slice_index,
+            sector_idx=int(sector_idx),
+        )
+
+    def select_final_roi(self, roi_id: str) -> SelectedMeasurement | None:
+        return self._apply_final_selection(source_type="custom_roi", roi_id=str(roi_id))
+
+    def select_final_sliding_window(self) -> SelectedMeasurement | None:
+        """Auto-pin the current sliding window (with active Pin Scope) and set it as Final Measurement."""
+        spec = self.viewer.get_active_pin_spec()
+        if spec is None:
+            return None
+        scope, s_start, s_end, xs, xe = spec
+        roi = self._create_pinned_roi(scope, s_start, s_end, xs, xe)
+        if roi is None:
+            return None
+        return self.select_final_roi(roi.roi_id)
+
+    def clear_final_measurement(self) -> None:
+        self._selected_measurement = None
+        self._measurement_verification = MeasurementVerification(status="none")
+        if self._analysis is not None:
+            self._analysis.selected_measurement = None
+        self._has_unsaved_edits = bool(
+            self._series is not None and self._series.contours.modified_slices
+        )
+        self.viewer.set_selected_measurement(None)
+        if self._analysis is not None:
+            self.metrics_panel.update_analysis(
+                self._analysis,
+                self.viewer.current_slice_index,
+                selected_measurement=None,
+                verification=self._measurement_verification,
+                has_unsaved_decision=self._has_unsaved_edits,
+            )
+        self.show_status("Cleared selected final measurement.")
+
+    def _on_selection_metadata_changed(
+        self, primary_metric: str, timepoint_label: str, reason_tag: str, note: str
+    ) -> None:
+        if self._selected_measurement is None or self._analysis is None:
+            return
+        self._selected_measurement.primary_metric = (
+            primary_metric if primary_metric in ("mean", "median") else "mean"
+        )
+        self._selected_measurement.timepoint_label = timepoint_label
+        self._selected_measurement.reason_tag = reason_tag
+        self._selected_measurement.note = note
+        resolved = resolve_selected_measurement(self._analysis, self._selected_measurement)
+        if resolved is not None:
+            self._selected_measurement = resolved
+            self._analysis.selected_measurement = resolved
+        self._has_unsaved_edits = True
+        self._refresh_verification_against_saved()
+        self.viewer.set_selected_measurement(self._selected_measurement)
+        self.metrics_panel.update_selected_measurement(
+            self._selected_measurement,
+            verification=self._measurement_verification,
+            has_unsaved=self._has_unsaved_edits,
+        )
+
+    def _focus_final_measurement(self) -> None:
+        if self._selected_measurement is not None:
+            self.viewer.focus_selected_measurement(self._selected_measurement)
+
+    def open_measurement_audit_dialog(self) -> None:
+        """Open the structured provenance & reproducibility audit dialog for the active session."""
+        if self._series is None and self._loaded_project is None:
+            return
+        subj = (
+            build_subject_metadata(self._series)
+            if self._series is not None
+            else (self._loaded_project.subject_metadata if self._loaded_project else {})
+        )
+        fp = (
+            build_source_fingerprint(self._series)
+            if self._series is not None
+            else (self._loaded_project.source_fingerprint if self._loaded_project else {})
+        )
+        dlg = MeasurementAuditDialog(
+            project=self._loaded_project,
+            selected=self._selected_measurement,
+            verification=self._measurement_verification,
+            subject_info=subj,
+            source_fingerprint=fp,
+            offline_mode=(self._series is None),
+            theme=self._theme,
+            parent=self,
+        )
+        dlg.exec()
+
+    # ------------------------------------------------------------------
     # External Open FAIR Project (.octopy.json) & Read-Only .e2e Copy
     # ------------------------------------------------------------------
 
     def save_project_dialog(self) -> bool:
-        """Save manual contour edits, ROIs, thresholds & provenance to .octopy.json outside the NAS."""
+        """Save manual contour edits, ROIs, thresholds, final measurement & provenance to .octopy.json outside the NAS."""
         if self._series is None:
             QMessageBox.information(
                 self, "No Series Loaded", "Load an OCT series before saving a project."
@@ -620,6 +866,7 @@ class MainWindow(QMainWindow):
                 num_sectors=self.sidebar.spin_sectors.value(),
                 window_width_pct=self.sidebar.spin_window_pct.value(),
                 operator_id=self._operator_id,
+                selected_measurement=self._selected_measurement,
                 forbidden_roots=self._forbidden_output_roots(),
             )
         except ReadOnlySafetyError as exc:
@@ -631,6 +878,16 @@ class MainWindow(QMainWindow):
 
         self._has_unsaved_edits = False
         self._last_project_path = saved
+        if self._selected_measurement is not None:
+            self._saved_selected_snapshot = self._selected_measurement
+            self._measurement_verification = verify_selected_measurement(
+                self._saved_selected_snapshot, self._selected_measurement
+            )
+            self.metrics_panel.update_selected_measurement(
+                self._selected_measurement,
+                verification=self._measurement_verification,
+                has_unsaved=False,
+            )
         QMessageBox.information(
             self,
             "Project Saved",
@@ -692,13 +949,45 @@ class MainWindow(QMainWindow):
             return
         self.open_project_file(Path(path_str))
 
-    def open_project_file(self, project_path: Path) -> bool:
-        """Programmatic/UI loader for .octopy.json with read-only auto-relinking & relocation fallback."""
+    def _apply_reconstructed_selection_from_project(self, proj: OCTProjectData) -> None:
+        """Recompute, verify, highlight, and focus a project's SelectedMeasurement after loading."""
+        self._loaded_project = proj
+        self._saved_selected_snapshot = proj.selected_measurement
+        if self._analysis is None or proj.selected_measurement is None:
+            self._selected_measurement = None
+            self._measurement_verification = MeasurementVerification(status="none")
+            self.viewer.set_selected_measurement(None)
+            return
+
+        recomputed, verif = reconstruct_and_verify_selected_measurement(proj, self._analysis)
+        self._selected_measurement = recomputed if recomputed is not None else proj.selected_measurement
+        self._analysis.selected_measurement = self._selected_measurement
+        self._measurement_verification = verif
+        self.viewer.set_selected_measurement(self._selected_measurement)
+        self.viewer.focus_selected_measurement(self._selected_measurement)
+        self.metrics_panel.update_analysis(
+            self._analysis,
+            self.viewer.current_slice_index,
+            selected_measurement=self._selected_measurement,
+            verification=self._measurement_verification,
+            has_unsaved_decision=False,
+        )
+
+    def open_project_file(self, project_path: Path, *, offline_audit_only: bool = False) -> bool:
+        """Programmatic/UI loader for .octopy.json with read-only auto-relinking & offline Audit fallback."""
         try:
             proj = load_project_json(project_path)
         except Exception as exc:
             QMessageBox.critical(self, "Invalid Project File", f"Could not read project:\n{exc}")
             return False
+
+        if offline_audit_only:
+            dlg = MeasurementAuditDialog(
+                project=proj, offline_mode=True, theme=self._theme, parent=self
+            )
+            dlg.exec()
+            self.show_status(f"Opened read-only audit summary for {project_path.name}.")
+            return True
 
         fp = proj.source_fingerprint
         hint_str = str(fp.get("source_path_hint", "") or "")
@@ -715,12 +1004,31 @@ class MainWindow(QMainWindow):
                     src_path = candidate
 
         if src_path is None or not src_path.is_file():
-            QMessageBox.information(
-                self,
-                "Locate Read-Only Source File",
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Information)
+            box.setWindowTitle("Original Read-Only Source Not Found")
+            box.setText(
                 f"The original read-only OCT file could not be found at:\n{hint_str or '(unknown)'}\n\n"
-                f"Please locate '{fp.get('source_filename', 'source file')}' (.e2e or .sdb) to re-link this project.",
+                f"Locate '{fp.get('source_filename', 'source file')}' (.e2e or .sdb) for full live "
+                "visual reconstruction, or inspect this project in Read-Only Audit Mode."
             )
+            btn_locate = box.addButton("Locate Source File...", QMessageBox.ButtonRole.AcceptRole)
+            btn_audit = box.addButton(
+                "Open Audit Summary (Read-Only)", QMessageBox.ButtonRole.ActionRole
+            )
+            box.addButton(QMessageBox.StandardButton.Cancel)
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked == btn_audit:
+                dlg = MeasurementAuditDialog(
+                    project=proj, offline_mode=True, theme=self._theme, parent=self
+                )
+                dlg.exec()
+                self.show_status(f"Opened offline read-only audit summary: {project_path.name}")
+                return True
+            if clicked != btn_locate:
+                return False
+
             located, _ = QFileDialog.getOpenFileName(
                 self,
                 "Locate Original OCT Source File (Read-Only)",
@@ -757,7 +1065,11 @@ class MainWindow(QMainWindow):
         self._roi_counter = len(restored_rois)
         self._has_unsaved_edits = False
         self._last_project_path = project_path
+        self._selected_measurement = None
+        self._saved_selected_snapshot = None
+        self._measurement_verification = MeasurementVerification(status="none")
         self._recompute_analysis(reset_slice=True)
+        self._apply_reconstructed_selection_from_project(proj)
 
         if warnings:
             QMessageBox.warning(
@@ -766,9 +1078,16 @@ class MainWindow(QMainWindow):
                 "The project was loaded in read-only mode with the following note(s):\n\n• "
                 + "\n• ".join(warnings),
             )
+        verif_suffix = ""
+        if self._selected_measurement is not None:
+            verif_suffix = f" · ★ {self._selected_measurement.formatted_primary()}"
+            if self._measurement_verification.status == "verified":
+                verif_suffix += " [Verified]"
+            elif self._measurement_verification.status == "mismatch":
+                verif_suffix += " [Mismatch!]"
         self.show_status(
             f"Loaded project {project_path.name} ({len(series.contours.modified_slices)} edited slice(s), "
-            f"{len(restored_rois)} ROI(s))."
+            f"{len(restored_rois)} ROI(s)){verif_suffix}."
         )
         return True
 
@@ -795,11 +1114,25 @@ class MainWindow(QMainWindow):
             return
 
         self._thresholds = proj.thresholds
+        self.sidebar.spin_sectors.blockSignals(True)
+        self.sidebar.spin_window_pct.blockSignals(True)
+        self.sidebar.chk_exclude_flagged.blockSignals(True)
+        self.sidebar.spin_sectors.setValue(max(2, min(10, proj.num_sectors)))
+        self.sidebar.spin_window_pct.setValue(max(5, min(50, proj.window_width_pct)))
+        self.sidebar.chk_exclude_flagged.setChecked(proj.thresholds.exclude_flagged_from_summary)
+        self.sidebar.spin_sectors.blockSignals(False)
+        self.sidebar.spin_window_pct.blockSignals(False)
+        self.sidebar.chk_exclude_flagged.blockSignals(False)
+
         self._custom_rois = restored_rois
         self._roi_counter = len(restored_rois)
         self._has_unsaved_edits = False
         self._last_project_path = Path(path_str)
+        self._selected_measurement = None
+        self._saved_selected_snapshot = None
+        self._measurement_verification = MeasurementVerification(status="none")
         self._recompute_analysis(reset_slice=False)
+        self._apply_reconstructed_selection_from_project(proj)
         if warnings:
             QMessageBox.warning(
                 self, "Annotations Applied With Warnings", "• " + "\n• ".join(warnings)
@@ -859,6 +1192,13 @@ class MainWindow(QMainWindow):
             return "octopy_export"
         p = self._series.patient
         s = self._series.summary
+        tp = (
+            self._selected_measurement.timepoint_label.strip()
+            if self._selected_measurement is not None
+            else ""
+        )
+        if tp:
+            return sanitize_filename(f"{p.display_name}_{tp}_{s.volume_key}_{s.laterality or 'U'}")
         return sanitize_filename(f"{p.display_name}_{s.volume_key}_{s.laterality or 'U'}")
 
     def export_csv_dialog(self) -> None:

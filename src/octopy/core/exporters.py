@@ -45,6 +45,7 @@ __all__ = [
     "build_slices_sectors_table",
     "build_custom_rois_table",
     "build_custom_rois_by_slice_table",
+    "build_selected_measurement_table",
     "export_measurements_csv",
     "export_measurements_xlsx",
     "export_longitudinal_csv",
@@ -353,6 +354,21 @@ def build_summary_table(analyses: list[VolumeAnalysis]) -> tuple[list[str], list
     ]
     for k in range(1, max_sectors + 1):
         headers.extend([f"sector_{k}_mean_um", f"sector_{k}_sd_um"])
+    headers.extend(
+        [
+            "selected_timepoint",
+            "selected_source_type",
+            "selected_source_label",
+            "selected_primary_metric",
+            "selected_value_um",
+            "selected_sd_um",
+            "selected_median_um",
+            "selected_iqr_um",
+            "selected_segmentation_source",
+            "selected_reason_tag",
+            "selected_note",
+        ]
+    )
 
     rows: list[list] = []
     for a in analyses:
@@ -380,6 +396,25 @@ def build_summary_table(analyses: list[VolumeAnalysis]) -> tuple[list[str], list
                 row.extend([_excel_num(a.sector_means_um[k]), _excel_num(a.sector_sds_um[k])])
             else:
                 row.extend([None, None])
+        sel = a.selected_measurement
+        if sel is not None:
+            row.extend(
+                [
+                    sel.timepoint_label,
+                    sel.source_type,
+                    sel.source_label,
+                    sel.primary_metric,
+                    _excel_num(sel.primary_value_um),
+                    _excel_num(sel.sd_um),
+                    _excel_num(sel.median_um),
+                    _excel_num(sel.iqr_um),
+                    sel.segmentation_source,
+                    sel.reason_tag,
+                    sel.note,
+                ]
+            )
+        else:
+            row.extend(["", "", "", "", None, None, None, None, "", "", ""])
         rows.append(row)
     return headers, rows
 
@@ -654,6 +689,75 @@ def build_custom_rois_by_slice_table(analyses: list[VolumeAnalysis]) -> tuple[li
     return headers, rows
 
 
+def build_selected_measurement_table(
+    analyses: list[VolumeAnalysis],
+) -> tuple[list[str], list[list]]:
+    """Build dedicated auditable table for official SelectedMeasurement records."""
+    headers = _metadata_prefix_headers() + [
+        "timepoint_label",
+        "source_type",
+        "source_label",
+        "primary_metric",
+        "primary_value_um",
+        "mean_um",
+        "sd_um",
+        "median_um",
+        "iqr_um",
+        "min_um",
+        "max_um",
+        "n_slices_used",
+        "slice_indices_1based",
+        "x_start_px",
+        "x_end_px",
+        "x_start_pct",
+        "x_end_pct",
+        "valid_cols",
+        "valid_pct",
+        "segmentation_source",
+        "modified_slices_used_1based",
+        "reason_tag",
+        "note",
+        "operator_id",
+        "selected_at_utc",
+    ]
+    rows: list[list] = []
+    for a in analyses:
+        sel = a.selected_measurement
+        if sel is None:
+            continue
+        rows.append(
+            _metadata_prefix_values(a)
+            + [
+                sel.timepoint_label,
+                sel.source_type,
+                sel.source_label,
+                sel.primary_metric,
+                _excel_num(sel.primary_value_um),
+                _excel_num(sel.mean_um),
+                _excel_num(sel.sd_um),
+                _excel_num(sel.median_um),
+                _excel_num(sel.iqr_um),
+                _excel_num(sel.min_um),
+                _excel_num(sel.max_um),
+                sel.n_slices_used,
+                sel.slice_indices_1based_str,
+                sel.x_start_px,
+                sel.x_end_px,
+                sel.x_start_pct,
+                sel.x_end_pct,
+                sel.valid_cols,
+                round(sel.valid_pct, 2),
+                sel.segmentation_source,
+                sel.modified_slices_1based_str,
+                sel.reason_tag,
+                sel.note,
+                sel.operator_id,
+                sel.selected_at_utc,
+            ]
+        )
+    return headers, rows
+
+
 def _write_csv(path: Path, headers: list[str], rows: list[list]) -> Path:
     with open(path, "w", encoding="utf-8-sig", newline="") as f:
         writer = csv.writer(f)
@@ -669,7 +773,7 @@ def export_measurements_csv(
     file_prefix: str,
     forbidden_roots: Iterable[str | Path | None] = (),
 ) -> list[Path]:
-    """Export clean rectangular UTF-8-BOM CSV files (_summary, _slices_sectors, optional _custom_rois & _custom_rois_by_slice)."""
+    """Export clean rectangular UTF-8-BOM CSV files (_summary, _slices_sectors, optional _custom_rois, _custom_rois_by_slice, and _selected_measurement)."""
     items = [analyses] if isinstance(analyses, VolumeAnalysis) else list(analyses)
     protected = _collect_protected_roots_from_analyses(items, forbidden_roots)
     out_dir = validate_output_path_outside_sources(
@@ -693,6 +797,12 @@ def export_measurements_csv(
     if roi_sl_rows:
         created.append(
             _write_csv(out_dir / f"{safe}_custom_rois_by_slice.csv", roi_sl_headers, roi_sl_rows)
+        )
+
+    sel_headers, sel_rows = build_selected_measurement_table(items)
+    if sel_rows:
+        created.append(
+            _write_csv(out_dir / f"{safe}_selected_measurement.csv", sel_headers, sel_rows)
         )
 
     return created
@@ -743,7 +853,7 @@ def export_measurements_xlsx(
     output_path: str | Path,
     forbidden_roots: Iterable[str | Path | None] = (),
 ) -> Path:
-    """Export a formatted multi-sheet Excel (.xlsx) workbook with Volume, Slice/Sector, and ROI tabs."""
+    """Export a formatted multi-sheet Excel (.xlsx) workbook with Volume, Slice/Sector, ROI, and Selected Measurement tabs."""
     items = [analyses] if isinstance(analyses, VolumeAnalysis) else list(analyses)
     protected = _collect_protected_roots_from_analyses(items, forbidden_roots)
     target = validate_output_path_outside_sources(output_path, forbidden_roots=protected)
@@ -767,6 +877,11 @@ def export_measurements_xlsx(
     if roi_sl_r:
         ws_roi_sl = wb.create_sheet(title="Custom_ROIs_By_Slice")
         _populate_worksheet(ws_roi_sl, roi_sl_h, roi_sl_r)
+
+    sel_h, sel_r = build_selected_measurement_table(items)
+    if sel_r:
+        ws_sel = wb.create_sheet(title="Selected_Measurement")
+        _populate_worksheet(ws_sel, sel_h, sel_r)
 
     wb.save(target)
     return target

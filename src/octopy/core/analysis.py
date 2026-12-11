@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import math
+from datetime import datetime, timezone
+
 import numpy as np
 
 from octopy.core.heyex_binary import EDBStudyData, build_contour_set_from_dict
 from octopy.core.models import (
     CustomROI,
     LongitudinalPoint,
+    MeasurementVerification,
     OCTSeriesData,
     QualityThresholds,
     RegionStats,
+    SelectedMeasurement,
     SeriesSummary,
     SliceAnalysis,
     VolumeAnalysis,
@@ -287,11 +292,293 @@ def _evaluate_custom_roi(
     )
 
 
+def _derive_subset_segmentation_source(
+    slices: list[SliceAnalysis],
+    slice_indices: list[int],
+    modified_slices_used: list[int],
+) -> str:
+    """Derive exact segmentation provenance strictly for the slices used by a measurement."""
+    if modified_slices_used:
+        for s_idx in modified_slices_used:
+            if 0 <= s_idx < len(slices) and slices[s_idx].segmentation_source == "manual_corrected":
+                return "manual_corrected"
+        return "manual"
+    for s_idx in slice_indices:
+        if 0 <= s_idx < len(slices):
+            src = slices[s_idx].segmentation_source
+            if src and src != "none":
+                return src
+    return "none"
+
+
+def resolve_selected_measurement(
+    analysis: VolumeAnalysis,
+    selection: SelectedMeasurement,
+) -> SelectedMeasurement | None:
+    """Resolve and recompute a SelectedMeasurement against a live VolumeAnalysis.
+
+    Returns a fresh SelectedMeasurement with up-to-date numerical snapshot and provenance,
+    or None if the referenced slice, sector, or custom ROI no longer exists.
+    """
+    n_slices = len(analysis.slices)
+    if n_slices == 0:
+        return None
+
+    mod_set = set(analysis.modified_slices)
+    primary_metric = selection.primary_metric if selection.primary_metric in ("mean", "median") else "mean"
+    operator_id = selection.operator_id.strip() or analysis.operator_id.strip()
+    selected_at_utc = selection.selected_at_utc or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    src_type = selection.source_type
+    slice_idx: int | None = None
+    sector_idx: int | None = None
+    roi_id = ""
+    source_label = ""
+    slice_indices: list[int] = []
+    n_slices_used = 0
+    x_start_px: int | None = None
+    x_end_px: int | None = None
+    x_start_pct: float | None = None
+    x_end_pct: float | None = None
+    mean_um = sd_um = median_um = iqr_um = min_um = max_um = float("nan")
+    valid_cols = 0
+    total_cols = 0
+    valid_pct = 0.0
+
+    if src_type == "volume_summary":
+        included = [
+            s for s in analysis.slices if s.included_in_summary and s.global_stats.valid_cols > 0
+        ]
+        slice_indices = [s.slice_idx for s in included]
+        n_slices_used = len(included)
+        width_px = analysis.slices[0].width_px if analysis.slices else analysis.summary.width
+        x_start_px = 0
+        x_end_px = width_px
+        x_start_pct = 0.0
+        x_end_pct = 100.0 if width_px > 0 else 0.0
+        source_label = f"Volume Summary ({n_slices_used}/{n_slices} slices)"
+        mean_um = analysis.mean_um
+        sd_um = analysis.sd_um
+        median_um = analysis.median_um
+        min_um = analysis.min_um
+        max_um = analysis.max_um
+        total_cols = sum(s.global_stats.total_cols for s in included)
+        if included:
+            all_valid = np.concatenate([s.thickness_um[~np.isnan(s.thickness_um)] for s in included])
+            valid_cols = int(all_valid.size)
+            valid_pct = (100.0 * valid_cols / total_cols) if total_cols > 0 else 0.0
+            if valid_cols > 0:
+                q25, q75 = np.percentile(all_valid, [25.0, 75.0])
+                iqr_um = float(q75 - q25)
+
+    elif src_type == "single_slice":
+        if selection.slice_idx is None or not (0 <= selection.slice_idx < n_slices):
+            return None
+        slice_idx = int(selection.slice_idx)
+        sl = analysis.slices[slice_idx]
+        g = sl.global_stats
+        slice_indices = [slice_idx]
+        n_slices_used = 1 if g.valid_cols > 0 else 0
+        x_start_px = g.x_start_px
+        x_end_px = g.x_end_px
+        x_start_pct = g.x_start_pct
+        x_end_pct = g.x_end_pct
+        source_label = f"B-Scan #{slice_idx + 1}"
+        mean_um = g.mean_um
+        sd_um = g.sd_um
+        median_um = g.median_um
+        iqr_um = g.iqr_um
+        min_um = g.min_um
+        max_um = g.max_um
+        valid_cols = g.valid_cols
+        total_cols = g.total_cols
+        valid_pct = g.valid_pct
+
+    elif src_type == "sector":
+        if selection.slice_idx is None or selection.sector_idx is None:
+            return None
+        slice_idx = int(selection.slice_idx)
+        sector_idx = int(selection.sector_idx)
+        if not (0 <= slice_idx < n_slices):
+            return None
+        sl = analysis.slices[slice_idx]
+        if not (0 <= sector_idx < len(sl.sectors)):
+            return None
+        sec = sl.sectors[sector_idx]
+        slice_indices = [slice_idx]
+        n_slices_used = 1 if sec.valid_cols > 0 else 0
+        x_start_px = sec.x_start_px
+        x_end_px = sec.x_end_px
+        x_start_pct = sec.x_start_pct
+        x_end_pct = sec.x_end_pct
+        source_label = f"Sector {sector_idx + 1}/{analysis.num_sectors} (Slice {slice_idx + 1})"
+        mean_um = sec.mean_um
+        sd_um = sec.sd_um
+        median_um = sec.median_um
+        iqr_um = sec.iqr_um
+        min_um = sec.min_um
+        max_um = sec.max_um
+        valid_cols = sec.valid_cols
+        total_cols = sec.total_cols
+        valid_pct = sec.valid_pct
+
+    elif src_type == "custom_roi":
+        roi_id = str(selection.roi_id or "")
+        matched_roi = next((r for r in analysis.custom_rois if r.roi_id == roi_id), None)
+        if matched_roi is None or matched_roi.stats is None:
+            return None
+        st = matched_roi.stats
+        s0, s1 = matched_roi.effective_slice_range(n_slices)
+        slice_idx = s0
+        if matched_roi.scope == "slice" or s0 == s1:
+            slice_indices = [s0]
+        else:
+            inc_idx = [
+                s
+                for s in range(s0, s1 + 1)
+                if analysis.slices[s].included_in_summary
+                and s in matched_roi.slice_stats
+                and matched_roi.slice_stats[s].valid_cols > 0
+            ]
+            if inc_idx:
+                slice_indices = inc_idx
+            else:
+                slice_indices = [
+                    s
+                    for s in range(s0, s1 + 1)
+                    if s in matched_roi.slice_stats and matched_roi.slice_stats[s].valid_cols > 0
+                ]
+        n_slices_used = matched_roi.n_slices_included
+        x_start_px = st.x_start_px
+        x_end_px = st.x_end_px
+        x_start_pct = st.x_start_pct
+        x_end_pct = st.x_end_pct
+        source_label = f'ROI "{matched_roi.name}" ({matched_roi.slice_range_label(n_slices)})'
+        mean_um = st.mean_um
+        sd_um = st.sd_um
+        median_um = st.median_um
+        iqr_um = st.iqr_um
+        min_um = st.min_um
+        max_um = st.max_um
+        valid_cols = st.valid_cols
+        total_cols = st.total_cols
+        valid_pct = st.valid_pct
+    else:
+        return None
+
+    modified_slices_used = sorted(s for s in slice_indices if s in mod_set)
+    seg_source = _derive_subset_segmentation_source(
+        analysis.slices, slice_indices, modified_slices_used
+    )
+    primary_value_um = median_um if primary_metric == "median" else mean_um
+
+    return SelectedMeasurement(
+        source_type=src_type,
+        primary_metric=primary_metric,
+        slice_idx=slice_idx,
+        sector_idx=sector_idx,
+        roi_id=roi_id,
+        source_label=source_label,
+        timepoint_label=selection.timepoint_label.strip(),
+        reason_tag=selection.reason_tag.strip(),
+        note=selection.note.strip(),
+        primary_value_um=primary_value_um,
+        mean_um=mean_um,
+        sd_um=sd_um,
+        median_um=median_um,
+        iqr_um=iqr_um,
+        min_um=min_um,
+        max_um=max_um,
+        valid_cols=valid_cols,
+        total_cols=total_cols,
+        valid_pct=round(valid_pct, 2),
+        x_start_px=x_start_px,
+        x_end_px=x_end_px,
+        x_start_pct=x_start_pct,
+        x_end_pct=x_end_pct,
+        slice_indices=slice_indices,
+        n_slices_used=n_slices_used,
+        scaley_um_px=analysis.scaley_um_px,
+        segmentation_source=seg_source,
+        modified_slices_used=modified_slices_used,
+        operator_id=operator_id,
+        selected_at_utc=selected_at_utc,
+    )
+
+
+def verify_selected_measurement(
+    saved: SelectedMeasurement | None,
+    recomputed: SelectedMeasurement | None,
+    *,
+    tolerance_um: float = 0.05,
+) -> MeasurementVerification:
+    """Compare a saved SelectedMeasurement snapshot against a live recomputed measurement."""
+    if saved is None:
+        return MeasurementVerification(status="none", message="")
+
+    if recomputed is None:
+        return MeasurementVerification(
+            status="missing_source",
+            saved_value_um=saved.primary_value_um,
+            recomputed_value_um=float("nan"),
+            delta_um=float("nan"),
+            message=(
+                f"Saved measurement target ({saved.source_label or saved.source_type}) "
+                "could not be reconstructed from the loaded series."
+            ),
+        )
+
+    s_val = saved.primary_value_um
+    r_val = recomputed.primary_value_um
+    s_nan = s_val is None or math.isnan(s_val)
+    r_nan = r_val is None or math.isnan(r_val)
+
+    if s_nan and r_nan:
+        return MeasurementVerification(
+            status="verified",
+            saved_value_um=float("nan"),
+            recomputed_value_um=float("nan"),
+            delta_um=0.0,
+            message="Verified: both saved and recomputed measurements have no finite thickness values.",
+        )
+
+    if s_nan or r_nan:
+        return MeasurementVerification(
+            status="mismatch",
+            saved_value_um=float("nan") if s_nan else float(s_val),
+            recomputed_value_um=float("nan") if r_nan else float(r_val),
+            delta_um=float("nan"),
+            message="Mismatch: one of saved or recomputed measurement values is missing/NaN.",
+        )
+
+    delta = abs(float(r_val) - float(s_val))
+    if delta <= tolerance_um:
+        return MeasurementVerification(
+            status="verified",
+            saved_value_um=float(s_val),
+            recomputed_value_um=float(r_val),
+            delta_um=round(delta, 4),
+            message=f"Verified: {r_val:.1f} µm matches saved decision (Δ {delta:.2f} µm).",
+        )
+
+    return MeasurementVerification(
+        status="mismatch",
+        saved_value_um=float(s_val),
+        recomputed_value_um=float(r_val),
+        delta_um=round(delta, 4),
+        message=(
+            f"Mismatch: saved {s_val:.1f} µm vs live {r_val:.1f} µm "
+            f"(Δ {delta:.2f} µm > {tolerance_um:.2f} µm)."
+        ),
+    )
+
+
 def analyze_volume(
     series: OCTSeriesData,
     num_sectors: int = 5,
     thresholds: QualityThresholds | None = None,
     custom_rois: list[CustomROI] | None = None,
+    selected_measurement: SelectedMeasurement | None = None,
 ) -> VolumeAnalysis:
     """Run complete slice-by-slice, sector, custom-ROI, and volume-level thickness analysis."""
     cfg = thresholds or QualityThresholds()
@@ -370,7 +657,7 @@ def analyze_volume(
             sector_means.append(float("nan"))
             sector_sds.append(float("nan"))
 
-    return VolumeAnalysis(
+    result = VolumeAnalysis(
         patient=series.patient,
         summary=series.summary,
         scaley_um_px=scaley_um,
@@ -392,6 +679,9 @@ def analyze_volume(
         modified_slices=sorted(int(s) for s in series.contours.modified_slices),
         operator_id=series.contours.operator_id,
     )
+    if selected_measurement is not None:
+        result.selected_measurement = resolve_selected_measurement(result, selected_measurement)
+    return result
 
 
 def compute_series_quick_thickness(

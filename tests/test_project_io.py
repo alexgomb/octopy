@@ -82,7 +82,7 @@ def test_project_json_round_trip_and_readonly_source_invariance(tmp_path: Path) 
 
     # Inspect raw JSON schema for FAIR readability & provenance
     raw = json.loads(saved_path.read_text(encoding="utf-8"))
-    assert raw["schema_version"] == "3.0"
+    assert raw["schema_version"] == "3.1"
     assert raw["source_fingerprint"]["sha256"] == orig_sha
     assert raw["provenance"]["operator_id"] == "AG-ORCID"
     assert raw["provenance"]["modified_slices"] == [0]

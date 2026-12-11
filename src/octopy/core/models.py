@@ -434,6 +434,131 @@ class SliceAnalysis:
     segmentation_source: str = "heyex"
 
 
+MEASUREMENT_SOURCE_TYPES = (
+    "volume_summary",
+    "single_slice",
+    "sector",
+    "custom_roi",
+)
+
+PRIMARY_METRICS = ("mean", "median")
+
+MEASUREMENT_REASON_PRESETS = (
+    "",
+    "Standard volume (good automatic segmentation)",
+    "Excluded optic nerve head (ONH)",
+    "Manual ILM/BM segmentation correction",
+    "Representative single B-scan",
+    "Focal lesion / edema ROI",
+    "Artefact / low-quality slice avoidance",
+    "Other",
+)
+
+
+def _format_slice_indices_1based(indices: list[int]) -> str:
+    """Format sorted 0-based slice indices as compact 1-based ranges (e.g. '10–18' or '1, 3–5')."""
+    if not indices:
+        return ""
+    uniq = sorted({int(i) + 1 for i in indices if int(i) >= 0})
+    if not uniq:
+        return ""
+    ranges: list[str] = []
+    start = prev = uniq[0]
+    for val in uniq[1:]:
+        if val == prev + 1:
+            prev = val
+        else:
+            ranges.append(f"{start}" if start == prev else f"{start}–{prev}")
+            start = prev = val
+    ranges.append(f"{start}" if start == prev else f"{start}–{prev}")
+    return ", ".join(ranges)
+
+
+@dataclass
+class SelectedMeasurement:
+    """Official researcher-selected retinal thickness measurement with full audit provenance."""
+
+    # Locator fields (how to reconstruct the exact value from the read-only OCT source)
+    source_type: str  # "volume_summary" | "single_slice" | "sector" | "custom_roi"
+    primary_metric: str = "mean"  # "mean" | "median"
+    slice_idx: int | None = None  # 0-based; used by single_slice, sector, and single-slice custom_roi
+    sector_idx: int | None = None  # 0-based; used by sector
+    roi_id: str = ""  # matches CustomROI.roi_id; used by custom_roi
+    source_label: str = ""
+
+    # Optional experimental context & scientific rationale
+    timepoint_label: str = ""  # e.g. "D+6", "Baseline", "Day 14"
+    reason_tag: str = ""
+    note: str = ""
+
+    # Computed statistical & geometric snapshot (µm / px) for audit & verification on reload
+    primary_value_um: float = float("nan")
+    mean_um: float = float("nan")
+    sd_um: float = float("nan")
+    median_um: float = float("nan")
+    iqr_um: float = float("nan")
+    min_um: float = float("nan")
+    max_um: float = float("nan")
+    valid_cols: int = 0
+    total_cols: int = 0
+    valid_pct: float = 0.0
+    x_start_px: int | None = None
+    x_end_px: int | None = None
+    x_start_pct: float | None = None
+    x_end_pct: float | None = None
+    slice_indices: list[int] = field(default_factory=list)
+    n_slices_used: int = 0
+    scaley_um_px: float = 0.0
+
+    # Provenance snapshot
+    segmentation_source: str = "heyex"
+    modified_slices_used: list[int] = field(default_factory=list)
+    operator_id: str = ""
+    selected_at_utc: str = ""
+
+    def __post_init__(self) -> None:
+        if self.source_type not in MEASUREMENT_SOURCE_TYPES:
+            self.source_type = "volume_summary"
+        if self.primary_metric not in PRIMARY_METRICS:
+            self.primary_metric = "mean"
+
+    @property
+    def slice_indices_1based_str(self) -> str:
+        return _format_slice_indices_1based(self.slice_indices)
+
+    @property
+    def modified_slices_1based_str(self) -> str:
+        return _format_slice_indices_1based(self.modified_slices_used)
+
+    @property
+    def primary_dispersion_um(self) -> float:
+        return self.iqr_um if self.primary_metric == "median" else self.sd_um
+
+    def formatted_primary(self) -> str:
+        """Return compact formatted primary readout (e.g. '150.0 ± 8.2 µm' or '151.3 µm (IQR 9.4)')."""
+        val = self.primary_value_um
+        if val is None or np.isnan(val):
+            return "—"
+        if self.primary_metric == "median":
+            if self.iqr_um is not None and not np.isnan(self.iqr_um):
+                return f"{val:.1f} µm (IQR {self.iqr_um:.1f})"
+            return f"{val:.1f} µm (Med)"
+        if self.sd_um is not None and not np.isnan(self.sd_um):
+            return f"{val:.1f} ± {self.sd_um:.1f} µm"
+        return f"{val:.1f} µm"
+
+
+@dataclass
+class MeasurementVerification:
+    """Result of recomputing a saved SelectedMeasurement against live read-only OCT data."""
+
+    status: str = "none"  # "verified" | "mismatch" | "missing_source" | "none"
+    saved_value_um: float = float("nan")
+    recomputed_value_um: float = float("nan")
+    delta_um: float = float("nan")
+    message: str = ""
+
+
 @dataclass
 class VolumeAnalysis:
     """Complete quantitative analysis of an OCT series (volume summary + slices + custom ROIs)."""
@@ -459,6 +584,8 @@ class VolumeAnalysis:
     segmentation_source: str = "heyex"
     modified_slices: list[int] = field(default_factory=list)
     operator_id: str = ""
+    selected_measurement: SelectedMeasurement | None = None
+
 
 
 @dataclass
