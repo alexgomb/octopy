@@ -251,12 +251,13 @@ Exporting measurements from the Interactive Analysis workspace or Batch tab prod
 
 | Output File / Excel Sheet | Granularity | Key Columns Included |
 | --- | --- | --- |
-| `*_summary.csv` / `Volume_Summary` | 1 row per OCT volume | Animal/patient metadata (`patient_name`, `patient_id`, `pat_folder`, `sex`, `dob`), exam metadata (`volume_id`, `laterality`, `acquisition_date`, `scaley_um_px`), provenance (`segmentation_source`, `modified_slices`, `operator_id`), `valid_slices`, `flagged_slices`, `volume_mean_um`, `volume_sd_um`, `volume_median_um`, `volume_min_um`, `volume_max_um`, and `sector_1_mean_um .. sector_N_mean_um` |
+| `*_summary.csv` / `Volume_Summary` | 1 row per OCT volume | Animal/patient metadata (`patient_name`, `patient_id`, `pat_folder`, `sex`, `dob`), exam metadata (`volume_id`, `laterality`, `acquisition_date`, `scaley_um_px`), provenance (`segmentation_source`, `modified_slices`, `operator_id`), `valid_slices`, `flagged_slices`, `volume_mean_um`, `volume_sd_um`, `volume_median_um`, `volume_min_um`, `volume_max_um`, `sector_1_mean_um .. sector_N_mean_um`, and optional `selected_*` final measurement columns |
 | `*_slices_sectors.csv` / `Slices_and_Sectors` | 1 row per B-scan slice | Metadata identifiers + `slice_idx`, `slice_segmentation_source`, slice global stats (`mean_um`, `sd_um`, `median_um`, `min_um`, `max_um`, `valid_cols`, `valid_pct`), `quality_flag`, `quality_reason`, `included_in_summary`, and per-sector `sector_k_mean_um`, `sector_k_sd_um`, `sector_k_median_um` |
 | `*_custom_rois.csv` / `Custom_ROIs` | 1 row per logical ROI + final **`TOTAL`** aggregate row | Metadata identifiers + `roi_id`, `roi_name`, `scope` (`slice` / `range` / `volume`), `slice_start`, `slice_end`, `x_start_px`, `x_end_px`, `x_start_pct`, `x_end_pct`, `n_slices_valid`, `n_slices_total`, `mean_um`, `sd_um`, `median_um`, `iqr_um`, `min_um`, `max_um`, `valid_cols`, `valid_pct` |
 | `*_custom_rois_by_slice.csv` / `Custom_ROIs_By_Slice` | 1 row per `(ROI, slice)` pair | Metadata identifiers + `roi_id`, `roi_name`, `scope`, `slice_idx`, `included_in_summary`, `x_start_px`, `x_end_px`, `mean_um`, `sd_um`, `median_um`, `iqr_um`, `min_um`, `max_um`, `valid_cols`, `valid_pct` |
+| `*_selected_measurement.csv` / `Selected_Measurement` | 1 row per exam (when designated) | Official final measurement decision (`timepoint_label`, `source_type`, `source_label`, `primary_metric`, `primary_value_um`, `mean_um`, `sd_um`, `median_um`, `iqr_um`, `min_um`, `max_um`, `slices_used`, `x_start_px..x_end_px`, `segmentation_source`, `reason_tag`, `note`, `operator_id`, `selected_at_utc`) |
 | `*_longitudinal.csv` | 1 row per timepoint / OCT series | Metadata identifiers + `volume_id`, `source_file`, `laterality`, `exam_date`, `day_offset`, `mean_um`, `sd_um`, `median_um`, `valid_slices`, `total_slices`, `segmented` |
-| `*.octopy.json` | External FAIR project (`schema_version: "3.0"`) | Source SHA-256 fingerprint & `volume_key` (auto-relinks read-only source on reopen), provenance (`segmentation_source`, `modified_slices`, `last_modified_utc`, `operator_id`), quality thresholds, volumetric/range/slice ROIs, and manually adjusted ILM/BM contours for modified slices only |
+| `*.octopy.json` | External FAIR project (`schema_version: "3.1"`, backward-compatible with `"3.0"`) | Source SHA-256 fingerprint & `volume_key` (auto-relinks read-only source on reopen), `subject_metadata`, provenance (`segmentation_source`, `modified_slices`, `last_modified_utc`, `operator_id`), quality thresholds, volumetric/range/slice ROIs, edited ILM/BM contours, and live-verifiable `selected_measurement` block |
 
 ---
 
@@ -299,6 +300,14 @@ QT_QPA_PLATFORM=offscreen pytest -v
 ---
 
 ## Changelog
+
+### [3.1.0] — 2026-12-11
+
+#### Added
+- **Auditable Final Measurement Selection (`.octopy.json` Schema `3.1`, Backward-Compatible with `3.0`):** Added one-click `☆ Use` → `★ Final` selection across all 5 measurement strategies (`Volume Summary`, `Active B-Scan`, `Sliding Window` with automatic ROI pinning respecting the active scope, `Sectors`, and `Custom ROIs`), with a primary metric selector (`Mean ± SD` vs. `Median (IQR)`), full statistical & geometric snapshot, optional experimental `timepoint_label` (e.g. `D+6`), preset `reason_tag`, free-text `note`, and exact subset segmentation provenance (`heyex` vs. `manual_corrected`).
+- **Live Reproducibility Verification & Visual Reconstruction:** Reopening a saved `.octopy.json` against the read-only NAS/`.e2e` source automatically navigates to the exact slice/ROI, highlights the measured span in translucent gold on the B-scan, thickness profile, and Fundus (SLO), and verifies the recomputed value live (`✓ Verified` within `0.05 µm` vs. `⚠ Mismatch`).
+- **Offline Read-Only Audit Mode (`MeasurementAuditDialog`):** Added `Audit...` with `Copy Audit Summary` and graceful read-only audit fallback (`Open Audit Summary (Read-Only)`) when inspecting `.octopy.json` files without access to the raw `.e2e`/NAS binaries.
+- **Selected Measurement CSV & Excel Export:** Added `selected_*` columns to `Volume_Summary` (`*_summary.csv` and Excel `Volume_Summary`) plus conditional `*_selected_measurement.csv` and `Selected_Measurement` Excel sheet whenever a final measurement is designated.
 
 ### [3.0.0] — 2026-12-02
 
