@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QDialog,
     QDoubleSpinBox,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -32,13 +35,19 @@ from octopy import (
     __license__,
     __version__,
 )
-from octopy.core.models import QualityThresholds
+from octopy.core.models import (
+    MeasurementVerification,
+    QualityThresholds,
+    SelectedMeasurement,
+)
 from octopy.core.nas_index import NASIndexCache
+from octopy.core.project_io import OCTProjectData
 from octopy.ui.branding import (
     create_social_icon,
     render_octopy_pixmap,
     render_umh_nbio_pixmap,
 )
+from octopy.ui.themes import get_palette
 
 
 class SettingsDialog(QDialog):
@@ -300,3 +309,269 @@ class AboutDialog(QDialog):
         close_btn.clicked.connect(self.accept)
         btn_row.addWidget(close_btn)
         layout.addLayout(btn_row)
+
+
+def _fmt_opt_um(val: float | None) -> str:
+    if val is None or math.isnan(val):
+        return "—"
+    return f"{val:.2f} µm"
+
+
+class MeasurementAuditDialog(QDialog):
+    """Structured provenance & reproducibility audit viewer (supports both live and offline read-only inspection)."""
+
+    def __init__(
+        self,
+        *,
+        project: OCTProjectData | None = None,
+        selected: SelectedMeasurement | None = None,
+        verification: MeasurementVerification | None = None,
+        subject_info: dict | None = None,
+        source_fingerprint: dict | None = None,
+        offline_mode: bool = False,
+        theme: str = "light",
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self._project = project
+        self._selected = selected or (project.selected_measurement if project is not None else None)
+        self._verification = verification or MeasurementVerification(status="none")
+        self._subject = dict(subject_info or (project.subject_metadata if project is not None else {}))
+        self._fp = dict(source_fingerprint or (project.source_fingerprint if project is not None else {}))
+        self._offline_mode = bool(offline_mode)
+        self._palette = get_palette(theme)
+        self._theme = theme
+
+        self.setWindowTitle(
+            f"{APP_NAME} — Measurement Audit (Read-Only Offline)"
+            if self._offline_mode
+            else f"{APP_NAME} — Measurement Provenance & Audit"
+        )
+        self.setMinimumWidth(680)
+        self._build_ui()
+
+    def _selectable_label(self, text: str, *, wrap: bool = False) -> QLabel:
+        lbl = QLabel(text or "—")
+        lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        lbl.setWordWrap(wrap)
+        return lbl
+
+    def _build_ui(self) -> None:
+        p = self._palette
+        sel = self._selected
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
+
+        # Header banner
+        banner = QFrame()
+        banner.setObjectName("SelectedMeasurementBar")
+        banner.setProperty("active", sel is not None)
+        b_lay = QHBoxLayout(banner)
+        b_lay.setContentsMargins(12, 10, 12, 10)
+        b_lay.setSpacing(10)
+
+        val_col = QVBoxLayout()
+        val_col.setSpacing(2)
+        if sel is not None:
+            tp = f"[{sel.timepoint_label}] " if sel.timepoint_label else ""
+            lbl_val = QLabel(f"★ {tp}{sel.formatted_primary()}")
+            lbl_val.setObjectName("SelectedValueLabel")
+            lbl_sub = QLabel(sel.source_label or sel.source_type)
+            lbl_sub.setObjectName("MutedLabel")
+        else:
+            lbl_val = QLabel("No Official Final Measurement Recorded")
+            lbl_val.setObjectName("SectionHeading")
+            lbl_sub = QLabel("This project file contains workspace edits/ROIs without a designated final value.")
+            lbl_sub.setObjectName("MutedLabel")
+        val_col.addWidget(lbl_val)
+        val_col.addWidget(lbl_sub)
+        b_lay.addLayout(val_col, stretch=1)
+
+        # Verification / Offline badge
+        if self._offline_mode:
+            st_txt = "Read-Only Audit (No Raw OCT)"
+            st_bg, st_fg = p.warn_bg, p.warn_fg
+        elif self._verification.status == "verified":
+            st_txt = "✓ Verified Live"
+            st_bg, st_fg = p.ok_bg, p.ok_fg
+        elif self._verification.status == "mismatch":
+            st_txt = "⚠ Value Mismatch"
+            st_bg = "#FEE2E2" if self._theme == "light" else "#7F1D1D"
+            st_fg = "#991B1B" if self._theme == "light" else "#FECACA"
+        elif self._verification.status == "missing_source":
+            st_txt = "⚠ Target Missing"
+            st_bg, st_fg = p.warn_bg, p.warn_fg
+        else:
+            st_txt = "Live Session"
+            st_bg, st_fg = p.muted_bg, p.muted_fg
+
+        self.lbl_status_pill = QLabel(st_txt)
+        self.lbl_status_pill.setStyleSheet(
+            f"background-color: {st_bg}; color: {st_fg}; border-radius: 10px; "
+            f"padding: 3px 10px; font-size: 11px; font-weight: 700;"
+        )
+        b_lay.addWidget(self.lbl_status_pill, alignment=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(banner)
+
+        if self._offline_mode:
+            note_off = QLabel(
+                "Opened in offline Read-Only Audit Mode because the original raw OCT file "
+                "(.e2e / .sdb) was not linked. Re-open with access to the read-only NAS or .e2e "
+                "for full interactive visual reconstruction and live mathematical verification."
+            )
+            note_off.setObjectName("MutedLabel")
+            note_off.setWordWrap(True)
+            layout.addWidget(note_off)
+        elif self._verification.message:
+            lbl_vmsg = self._selectable_label(self._verification.message, wrap=True)
+            lbl_vmsg.setObjectName("MutedLabel")
+            layout.addWidget(lbl_vmsg)
+
+        # Group 1: Subject & Source Fingerprint
+        g_src = QGroupBox("Subject && Read-Only Source Provenance")
+        f_src = QFormLayout(g_src)
+        f_src.setVerticalSpacing(5)
+        subj_name = self._subject.get("display_name") or "—"
+        lat = self._subject.get("laterality") or self._fp.get("laterality") or "—"
+        acq = self._subject.get("acquisition_date") or self._fp.get("acquisition_date") or "—"
+        f_src.addRow("Subject / Eye / Date:", self._selectable_label(f"{subj_name} · Eye: {lat} · {acq}"))
+        f_src.addRow(
+            "Source File && Volume:",
+            self._selectable_label(
+                f"{self._fp.get('source_filename', '—')}  (volume_key: {self._fp.get('volume_key', '—')})"
+            ),
+        )
+        sha = str(self._fp.get("sha256", "") or "")
+        f_src.addRow("Source SHA-256:", self._selectable_label(sha if sha else "—"))
+        if self._project is not None and self._project.project_path is not None:
+            f_src.addRow(
+                "Project File:",
+                self._selectable_label(
+                    f"{self._project.project_path.name} (schema v{self._project.schema_version}, "
+                    f"saved {self._project.saved_at_utc or '—'})"
+                ),
+            )
+        layout.addWidget(g_src)
+
+        # Group 2: Measurement Method & Statistical Snapshot
+        if sel is not None:
+            g_meas = QGroupBox("Selected Measurement Method && Statistical Snapshot")
+            f_meas = QFormLayout(g_meas)
+            f_meas.setVerticalSpacing(5)
+            f_meas.addRow("Method / Source:", self._selectable_label(f"{sel.source_label} [{sel.source_type}]"))
+            f_meas.addRow(
+                "Primary Reported:",
+                self._selectable_label(f"{sel.formatted_primary()}  (primary metric: {sel.primary_metric})"),
+            )
+            f_meas.addRow(
+                "Mean ± SD / Median (IQR):",
+                self._selectable_label(
+                    f"Mean: {_fmt_opt_um(sel.mean_um)} ± {_fmt_opt_um(sel.sd_um)}   |   "
+                    f"Median: {_fmt_opt_um(sel.median_um)} (IQR: {_fmt_opt_um(sel.iqr_um)})"
+                ),
+            )
+            f_meas.addRow(
+                "Min–Max / Coverage:",
+                self._selectable_label(
+                    f"{_fmt_opt_um(sel.min_um)} – {_fmt_opt_um(sel.max_um)}   |   "
+                    f"{sel.valid_cols}/{sel.total_cols} cols ({sel.valid_pct:.1f}%)"
+                ),
+            )
+            slices_txt = sel.slice_indices_1based_str or "—"
+            f_meas.addRow("Slices Used (1-based):", self._selectable_label(f"{slices_txt} (n={sel.n_slices_used})"))
+            if sel.x_start_px is not None and sel.x_end_px is not None:
+                pct_str = (
+                    f" ({sel.x_start_pct:.1f}–{sel.x_end_pct:.1f}%)"
+                    if (sel.x_start_pct is not None and sel.x_end_pct is not None)
+                    else ""
+                )
+                x_txt = f"{sel.x_start_px}–{sel.x_end_px} px{pct_str}"
+            else:
+                x_txt = "Full width"
+            f_meas.addRow(
+                "Horizontal Span && Scale:",
+                self._selectable_label(f"{x_txt}   |   ScaleY: {sel.scaley_um_px:.4f} µm/px"),
+            )
+            mod_txt = (
+                f"{sel.segmentation_source} (modified slices: {sel.modified_slices_1based_str})"
+                if sel.modified_slices_used
+                else sel.segmentation_source
+            )
+            f_meas.addRow("Segmentation Provenance:", self._selectable_label(mod_txt))
+            f_meas.addRow(
+                "Operator / Timestamp:",
+                self._selectable_label(f"{sel.operator_id or '—'} · {sel.selected_at_utc or '—'}"),
+            )
+            layout.addWidget(g_meas)
+
+            # Group 3: Scientific Rationale
+            g_rat = QGroupBox("Experimental Tag && Scientific Rationale")
+            f_rat = QFormLayout(g_rat)
+            f_rat.setVerticalSpacing(5)
+            f_rat.addRow("Timepoint / Tag:", self._selectable_label(sel.timepoint_label or "—"))
+            f_rat.addRow("Reason:", self._selectable_label(sel.reason_tag or "—"))
+            f_rat.addRow("Note:", self._selectable_label(sel.note or "—", wrap=True))
+            layout.addWidget(g_rat)
+
+        # Action row
+        btn_row = QHBoxLayout()
+        self.btn_copy = QPushButton("Copy Audit Summary")
+        self.btn_copy.clicked.connect(self._copy_summary)
+        btn_row.addWidget(self.btn_copy)
+        btn_row.addStretch(1)
+        close_btn = QPushButton("Close")
+        close_btn.setObjectName("PrimaryButton")
+        close_btn.clicked.connect(self.accept)
+        btn_row.addWidget(close_btn)
+        layout.addLayout(btn_row)
+
+    def build_audit_summary_text(self) -> str:
+        """Build a clean plain-text audit record suitable for lab notebooks or supplementary files."""
+        lines = ["=== OCToPy Measurement Audit Record ==="]
+        subj = self._subject.get("display_name") or "Unknown"
+        lat = self._subject.get("laterality") or self._fp.get("laterality") or ""
+        acq = self._subject.get("acquisition_date") or self._fp.get("acquisition_date") or ""
+        lines.append(f"Subject: {subj} | Eye: {lat or '—'} | Acquisition: {acq or '—'}")
+        lines.append(
+            f"Source: {self._fp.get('source_filename', '—')} "
+            f"(volume_key={self._fp.get('volume_key', '—')}, sha256={self._fp.get('sha256', '—')})"
+        )
+        if self._offline_mode:
+            lines.append("Verification: Offline Read-Only Audit (raw OCT file not linked)")
+        elif self._verification.message:
+            lines.append(f"Verification: {self._verification.message}")
+
+        sel = self._selected
+        if sel is not None:
+            if sel.timepoint_label:
+                lines.append(f"Timepoint / Tag: {sel.timepoint_label}")
+            lines.append(f"Final Reported: {sel.formatted_primary()} (metric={sel.primary_metric})")
+            lines.append(f"Method / Source: {sel.source_label} [{sel.source_type}]")
+            lines.append(
+                f"Stats: Mean={_fmt_opt_um(sel.mean_um)}, SD={_fmt_opt_um(sel.sd_um)}, "
+                f"Median={_fmt_opt_um(sel.median_um)}, IQR={_fmt_opt_um(sel.iqr_um)}, "
+                f"Min={_fmt_opt_um(sel.min_um)}, Max={_fmt_opt_um(sel.max_um)}"
+            )
+            lines.append(
+                f"Geometry: Slices={sel.slice_indices_1based_str or '—'} (n={sel.n_slices_used}), "
+                f"X={sel.x_start_px}-{sel.x_end_px} px, ScaleY={sel.scaley_um_px:.4f} um/px"
+            )
+            lines.append(
+                f"Segmentation: {sel.segmentation_source} "
+                f"(modified_slices_used={sel.modified_slices_1based_str or 'none'})"
+            )
+            if sel.reason_tag:
+                lines.append(f"Reason: {sel.reason_tag}")
+            if sel.note:
+                lines.append(f"Note: {sel.note}")
+            lines.append(f"Operator: {sel.operator_id or '—'} | Selected UTC: {sel.selected_at_utc or '—'}")
+        else:
+            lines.append("Final Reported: None recorded")
+        return "\n".join(lines)
+
+    def _copy_summary(self) -> None:
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(self.build_audit_summary_text())
+        self.btn_copy.setText("Copied ✓")

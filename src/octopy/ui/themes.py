@@ -35,6 +35,10 @@ class ThemePalette:
     text_primary: str
     text_muted: str
     accent: str
+    selected_border: str
+    selected_fill: tuple[int, int, int, int]
+    selected_bg: str
+    selected_fg: str
 
 
 LIGHT_PALETTE = ThemePalette(
@@ -68,6 +72,10 @@ LIGHT_PALETTE = ThemePalette(
     text_primary="#0F172A",
     text_muted="#475569",
     accent="#1D4ED8",
+    selected_border="#D97706",
+    selected_fill=(245, 158, 11, 68),
+    selected_bg="#FFFBEB",
+    selected_fg="#92400E",
 )
 
 DARK_PALETTE = ThemePalette(
@@ -101,6 +109,10 @@ DARK_PALETTE = ThemePalette(
     text_primary="#F1F5F9",
     text_muted="#94A3B8",
     accent="#38BDF8",
+    selected_border="#FBBF24",
+    selected_fill=(251, 191, 36, 72),
+    selected_bg="#2A1F0A",
+    selected_fg="#FDE68A",
 )
 
 
@@ -189,6 +201,21 @@ QFrame#CardFrame, QGroupBox {{
     border: 1px solid #CBD5E1;
     border-radius: 8px;
 }}
+QFrame#CardFrame[selected="true"] {{
+    background-color: #FFFBEB;
+    border: 2px solid #D97706;
+    border-radius: 8px;
+}}
+QFrame#SelectedMeasurementBar {{
+    background-color: #F8FAFC;
+    border: 1px solid #CBD5E1;
+    border-radius: 8px;
+}}
+QFrame#SelectedMeasurementBar[active="true"] {{
+    background-color: #FFFBEB;
+    border: 1.5px solid #D97706;
+    border-radius: 8px;
+}}
 QGroupBox {{
     margin-top: 10px;
     padding-top: 10px;
@@ -223,6 +250,11 @@ QLabel#KpiTitle {{
 QLabel#KpiValue {{
     color: #0F172A;
     font-size: 15px;
+    font-weight: 800;
+}}
+QLabel#SelectedValueLabel {{
+    color: #92400E;
+    font-size: 14px;
     font-weight: 800;
 }}
 QLabel#ReadOnlyBadge {{
@@ -270,6 +302,37 @@ QPushButton#AccentButton {{
 }}
 QPushButton#AccentButton:hover {{
     background-color: #0D9488;
+}}
+QPushButton#SelectFinalButton {{
+    background-color: #F8FAFC;
+    color: #334155;
+    border: 1px solid #CBD5E1;
+    border-radius: 4px;
+    padding: 1px 7px;
+    font-size: 10px;
+    font-weight: 700;
+}}
+QPushButton#SelectFinalButton:hover {{
+    background-color: #FEF3C7;
+    color: #92400E;
+    border-color: #F59E0B;
+}}
+QPushButton#SelectFinalButton[selected="true"] {{
+    background-color: #D97706;
+    color: #FFFFFF;
+    border: 1px solid #B45309;
+}}
+QPushButton#SourceChipButton {{
+    background-color: #FEF3C7;
+    color: #92400E;
+    border: 1px solid #F59E0B;
+    border-radius: 10px;
+    padding: 2px 10px;
+    font-size: 11px;
+    font-weight: 700;
+}}
+QPushButton#SourceChipButton:hover {{
+    background-color: #FDE68A;
 }}
 
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
@@ -420,6 +483,21 @@ QFrame#CardFrame, QGroupBox {{
     border: 1px solid #1E293B;
     border-radius: 8px;
 }}
+QFrame#CardFrame[selected="true"] {{
+    background-color: #2A1F0A;
+    border: 2px solid #FBBF24;
+    border-radius: 8px;
+}}
+QFrame#SelectedMeasurementBar {{
+    background-color: #111C33;
+    border: 1px solid #1E293B;
+    border-radius: 8px;
+}}
+QFrame#SelectedMeasurementBar[active="true"] {{
+    background-color: #2A1F0A;
+    border: 1.5px solid #FBBF24;
+    border-radius: 8px;
+}}
 QGroupBox {{
     margin-top: 10px;
     padding-top: 10px;
@@ -454,6 +532,11 @@ QLabel#KpiTitle {{
 QLabel#KpiValue {{
     color: #F8FAFC;
     font-size: 15px;
+    font-weight: 800;
+}}
+QLabel#SelectedValueLabel {{
+    color: #FDE68A;
+    font-size: 14px;
     font-weight: 800;
 }}
 QLabel#ReadOnlyBadge {{
@@ -501,6 +584,37 @@ QPushButton#AccentButton {{
 }}
 QPushButton#AccentButton:hover {{
     background-color: #14B8A6;
+}}
+QPushButton#SelectFinalButton {{
+    background-color: #1E293B;
+    color: #CBD5E1;
+    border: 1px solid #334155;
+    border-radius: 4px;
+    padding: 1px 7px;
+    font-size: 10px;
+    font-weight: 700;
+}}
+QPushButton#SelectFinalButton:hover {{
+    background-color: #451A03;
+    color: #FDE68A;
+    border-color: #FBBF24;
+}}
+QPushButton#SelectFinalButton[selected="true"] {{
+    background-color: #D97706;
+    color: #FFFFFF;
+    border: 1px solid #FBBF24;
+}}
+QPushButton#SourceChipButton {{
+    background-color: #451A03;
+    color: #FDE68A;
+    border: 1px solid #F59E0B;
+    border-radius: 10px;
+    padding: 2px 10px;
+    font-size: 11px;
+    font-weight: 700;
+}}
+QPushButton#SourceChipButton:hover {{
+    background-color: #78350F;
 }}
 
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{

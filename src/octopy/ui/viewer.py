@@ -41,6 +41,7 @@ from octopy.core.models import (
     CustomROI,
     OCTSeriesData,
     RegionStats,
+    SelectedMeasurement,
     SliceAnalysis,
     VolumeAnalysis,
 )
@@ -176,6 +177,9 @@ class OCTViewerWidget(QWidget):
         self._sector_labels: list = []
         self._profile_sector_items: list = []
         self._roi_items: list = []
+        self._selected_measurement: SelectedMeasurement | None = None
+        self._selected_bscan_items: list = []
+        self._selected_profile_items: list = []
 
         self._build_ui()
         self.apply_theme(theme)
@@ -304,6 +308,10 @@ class OCTViewerWidget(QWidget):
         self.slo_window_line = pg.PlotCurveItem()
         self.slo_window_line.setZValue(25)
         self.fundus_plot.addItem(self.slo_window_line)
+
+        self.slo_selected_lines = pg.PlotCurveItem(connect="pairs")
+        self.slo_selected_lines.setZValue(28)
+        self.fundus_plot.addItem(self.slo_selected_lines)
 
         self.fundus_plot.scene().sigMouseClicked.connect(self._on_fundus_clicked)
         f_layout.addWidget(self.fundus_plot, stretch=1)
@@ -530,6 +538,7 @@ class OCTViewerWidget(QWidget):
         self.slo_active_start_dot.setBrush(pg.mkBrush("#00E5FF"))
         self.slo_active_start_dot.setPen(pg.mkPen("#0F172A", width=1.2))
         self.slo_window_line.setPen(pg.mkPen("#A855F7", width=4.2))
+        self.slo_selected_lines.setPen(pg.mkPen(250, 204, 21, 185, width=2.4))
 
         self._update_edit_preview_style()
         self._redraw_current_slice()
@@ -715,6 +724,52 @@ class OCTViewerWidget(QWidget):
             self.set_slice(s0)
         self._set_window_bounds(roi.x_start_px, roi.x_end_px)
 
+    def set_selected_measurement(self, selected: SelectedMeasurement | None) -> None:
+        """Set or clear the visually highlighted official Final Measurement in B-scan, profile, and SLO."""
+        self._selected_measurement = selected
+        self._redraw_current_slice()
+
+    def focus_selected_measurement(self, selected: SelectedMeasurement | None) -> None:
+        """Navigate directly to the exact slice and horizontal span of *selected* for visual audit."""
+        if self._series is None or selected is None or self._series.num_slices <= 0:
+            return
+        n = self._series.num_slices
+        st = selected.source_type
+        if st in ("single_slice", "sector") and selected.slice_idx is not None:
+            self.set_slice(max(0, min(n - 1, int(selected.slice_idx))))
+            if (
+                st == "sector"
+                and selected.x_start_px is not None
+                and selected.x_end_px is not None
+                and selected.x_end_px > selected.x_start_px
+            ):
+                self._set_window_bounds(selected.x_start_px, selected.x_end_px)
+        elif st == "custom_roi":
+            roi = (
+                next((r for r in self._analysis.custom_rois if r.roi_id == selected.roi_id), None)
+                if self._analysis is not None
+                else None
+            )
+            if roi is not None:
+                s0, s1 = roi.effective_slice_range(n)
+                target = s0 if (roi.scope == "slice" or s0 == s1) else (s0 + s1) // 2
+                self.set_slice(target)
+                self._set_window_bounds(roi.x_start_px, roi.x_end_px)
+            elif selected.slice_idx is not None:
+                self.set_slice(max(0, min(n - 1, int(selected.slice_idx))))
+                if (
+                    selected.x_start_px is not None
+                    and selected.x_end_px is not None
+                    and selected.x_end_px > selected.x_start_px
+                ):
+                    self._set_window_bounds(selected.x_start_px, selected.x_end_px)
+        elif st == "volume_summary":
+            if selected.slice_indices:
+                mid_idx = selected.slice_indices[len(selected.slice_indices) // 2]
+                self.set_slice(max(0, min(n - 1, int(mid_idx))))
+            else:
+                self.set_slice(n // 2)
+
     @property
     def current_slice_index(self) -> int:
         return self._slice_idx
@@ -727,9 +782,10 @@ class OCTViewerWidget(QWidget):
         xe = max(xs + 1, min(self._width_px, int(round(max(lo, hi)))))
         return xs, xe
 
-    def pin_current_window_as_roi(self) -> None:
+    def get_active_pin_spec(self) -> tuple[str, int, int, int, int] | None:
+        """Return ``(scope, slice_start, slice_end, x_start, x_end)`` for the current sliding window."""
         if self._series is None or self._width_px <= 0:
-            return
+            return None
         xs, xe = self.current_window_bounds()
         scope = str(self.combo_pin_scope.currentData() or "slice")
         n = self._series.num_slices
@@ -742,6 +798,13 @@ class OCTViewerWidget(QWidget):
             s_end = max(s_start, min(n - 1, max(v0, v1)))
         else:
             s_start = s_end = self._slice_idx
+        return scope, s_start, s_end, xs, xe
+
+    def pin_current_window_as_roi(self) -> None:
+        spec = self.get_active_pin_spec()
+        if spec is None:
+            return
+        scope, s_start, s_end, xs, xe = spec
         self.pin_roi_requested.emit(scope, s_start, s_end, xs, xe)
 
     def reset_view(self) -> None:
@@ -1139,6 +1202,7 @@ class OCTViewerWidget(QWidget):
             self.slo_active_line.setData([], [])
             self.slo_active_start_dot.setData([], [])
             self.slo_window_line.setData([], [])
+            self.slo_selected_lines.setData([], [])
             self.lbl_fundus_hint.setVisible(False)
             return
 
@@ -1158,8 +1222,11 @@ class OCTViewerWidget(QWidget):
         # 2. Pinned Custom ROI projections across every covered slice
         roi_x: list[float] = []
         roi_y: list[float] = []
+        sel = self._selected_measurement
         if self._analysis is not None and self._width_px > 0:
             for roi in self._analysis.custom_rois:
+                if sel is not None and sel.source_type == "custom_roi" and sel.roi_id == roi.roi_id:
+                    continue
                 s0, s1 = roi.effective_slice_range(self._series.num_slices)
                 for s_idx in range(s0, s1 + 1):
                     if 0 <= s_idx < len(self._slo_segments):
@@ -1196,6 +1263,53 @@ class OCTViewerWidget(QWidget):
             self.slo_active_start_dot.setData([], [])
             self.slo_window_line.setData([], [])
 
+        # 4. Gold highlight for official SelectedMeasurement source on Fundus SLO
+        sel_x: list[float] = []
+        sel_y: list[float] = []
+        sel = self._selected_measurement
+        if sel is not None and self._width_px > 0:
+            if sel.source_type == "single_slice" and sel.slice_idx is not None:
+                if 0 <= sel.slice_idx < len(self._slo_segments):
+                    seg = self._slo_segments[sel.slice_idx]
+                    if seg is not None:
+                        sel_x.extend([seg[0][0], seg[1][0]])
+                        sel_y.extend([seg[0][1], seg[1][1]])
+            elif sel.source_type == "sector" and sel.slice_idx is not None:
+                if (
+                    0 <= sel.slice_idx < len(self._slo_segments)
+                    and sel.x_start_px is not None
+                    and sel.x_end_px is not None
+                ):
+                    seg = self._slo_segments[sel.slice_idx]
+                    if seg is not None:
+                        p0, p1 = project_interval_on_segment(
+                            seg, sel.x_start_px, sel.x_end_px, self._width_px
+                        )
+                        sel_x.extend([p0[0], p1[0]])
+                        sel_y.extend([p0[1], p1[1]])
+            elif sel.source_type == "custom_roi":
+                if sel.x_start_px is not None and sel.x_end_px is not None:
+                    slices_to_draw = list(sel.slice_indices)
+                    if not slices_to_draw and self._analysis is not None:
+                        matched = next(
+                            (r for r in self._analysis.custom_rois if r.roi_id == sel.roi_id),
+                            None,
+                        )
+                        if matched is not None:
+                            s0, s1 = matched.effective_slice_range(self._series.num_slices)
+                            slices_to_draw = list(range(s0, s1 + 1))
+                    for s_idx in slices_to_draw:
+                        if 0 <= s_idx < len(self._slo_segments):
+                            seg = self._slo_segments[s_idx]
+                            if seg is None:
+                                continue
+                            p0, p1 = project_interval_on_segment(
+                                seg, sel.x_start_px, sel.x_end_px, self._width_px
+                            )
+                            sel_x.extend([p0[0], p1[0]])
+                            sel_y.extend([p0[1], p1[1]])
+        self.slo_selected_lines.setData(sel_x, sel_y)
+
     # ------------------------------------------------------------------
     # Internal Drawing & Synchronization
     # ------------------------------------------------------------------
@@ -1217,10 +1331,16 @@ class OCTViewerWidget(QWidget):
             self.profile_plot.removeItem(item)
         for item in self._roi_items:
             self.bscan_plot.removeItem(item)
+        for item in self._selected_bscan_items:
+            self.bscan_plot.removeItem(item)
+        for item in self._selected_profile_items:
+            self.profile_plot.removeItem(item)
         self._sector_items.clear()
         self._sector_labels.clear()
         self._profile_sector_items.clear()
         self._roi_items.clear()
+        self._selected_bscan_items.clear()
+        self._selected_profile_items.clear()
 
     def _redraw_current_slice(self, auto_range: bool = False) -> None:
         self._clear_dynamic_overlays()
@@ -1265,6 +1385,7 @@ class OCTViewerWidget(QWidget):
 
         # Sectors Overlay on both B-scan and Thickness Profile
         p = self._palette
+        sel = self._selected_measurement
         if self._show_sectors and sl_analysis.sectors:
             label_font = QFont()
             label_font.setPointSize(8)
@@ -1310,16 +1431,39 @@ class OCTViewerWidget(QWidget):
         for roi in self._analysis.custom_rois:
             if not roi.covers_slice(s_idx, self._series.num_slices):
                 continue
+            is_final_roi = (
+                sel is not None
+                and sel.source_type == "custom_roi"
+                and sel.roi_id == roi.roi_id
+            )
+            r_pen = (
+                pg.mkPen("#FACC15", width=2.8, style=Qt.PenStyle.SolidLine)
+                if is_final_roi
+                else pg.mkPen(p.roi_border, width=1.6, style=Qt.PenStyle.DashLine)
+            )
+            r_brush = pg.mkBrush(*p.selected_fill) if is_final_roi else pg.mkBrush(*p.roi_fill)
             r_band = pg.LinearRegionItem(
                 values=(roi.x_start_px, roi.x_end_px),
                 orientation="vertical",
                 movable=False,
-                brush=pg.mkBrush(*p.roi_fill),
-                pen=pg.mkPen(p.roi_border, width=1.6, style=Qt.PenStyle.DashLine),
+                brush=r_brush,
+                pen=r_pen,
             )
-            r_band.setZValue(18)
+            r_band.setZValue(22 if is_final_roi else 18)
             self.bscan_plot.addItem(r_band)
             self._roi_items.append(r_band)
+
+            if is_final_roi:
+                p_roi_band = pg.LinearRegionItem(
+                    values=(roi.x_start_px, roi.x_end_px),
+                    orientation="vertical",
+                    movable=False,
+                    brush=pg.mkBrush(*p.selected_fill),
+                    pen=pg.mkPen("#FACC15", width=2.2, style=Qt.PenStyle.SolidLine),
+                )
+                p_roi_band.setZValue(14)
+                self.profile_plot.addItem(p_roi_band)
+                self._selected_profile_items.append(p_roi_band)
 
             sl_st = roi.slice_stats.get(s_idx) or roi.stats
             val_s = (
@@ -1328,16 +1472,88 @@ class OCTViewerWidget(QWidget):
                 else "—"
             )
             scope_tag = " [Vol]" if roi.scope == "volume" else (" [Rng]" if roi.scope == "range" else "")
+            star_prefix = "★ " if is_final_roi else ""
             r_lbl = pg.TextItem(
-                text=f"{roi.name}{scope_tag}: {val_s}",
-                color="#FEF3C7",
-                fill=pg.mkBrush(180, 83, 9, 210),
+                text=f"{star_prefix}{roi.name}{scope_tag}: {val_s}",
+                color="#FFFBEB" if is_final_roi else "#FEF3C7",
+                fill=pg.mkBrush(217, 119, 6, 235) if is_final_roi else pg.mkBrush(180, 83, 9, 210),
                 anchor=(0.5, 1.0),
             )
             r_lbl.setPos((roi.x_start_px + roi.x_end_px) / 2.0, self._height_px - 8.0)
-            r_lbl.setZValue(36)
+            r_lbl.setZValue(38 if is_final_roi else 36)
             self.bscan_plot.addItem(r_lbl)
             self._roi_items.append(r_lbl)
+
+        # Official SelectedMeasurement gold highlight for Sector, Single B-Scan, or Volume Summary
+        if sel is not None:
+            badge_font = QFont()
+            badge_font.setPointSize(8)
+            badge_font.setBold(True)
+            if (
+                sel.source_type == "sector"
+                and sel.slice_idx == s_idx
+                and sel.x_start_px is not None
+                and sel.x_end_px is not None
+            ):
+                s_band = pg.LinearRegionItem(
+                    values=(sel.x_start_px, sel.x_end_px),
+                    orientation="vertical",
+                    movable=False,
+                    brush=pg.mkBrush(*p.selected_fill),
+                    pen=pg.mkPen("#FACC15", width=2.8, style=Qt.PenStyle.SolidLine),
+                )
+                s_band.setZValue(24)
+                self.bscan_plot.addItem(s_band)
+                self._selected_bscan_items.append(s_band)
+
+                ps_band = pg.LinearRegionItem(
+                    values=(sel.x_start_px, sel.x_end_px),
+                    orientation="vertical",
+                    movable=False,
+                    brush=pg.mkBrush(*p.selected_fill),
+                    pen=pg.mkPen("#FACC15", width=2.2, style=Qt.PenStyle.SolidLine),
+                )
+                ps_band.setZValue(14)
+                self.profile_plot.addItem(ps_band)
+                self._selected_profile_items.append(ps_band)
+
+                s_lbl = pg.TextItem(
+                    text=f"★ Final S{(sel.sector_idx or 0) + 1}: {sel.formatted_primary()}",
+                    color="#FFFBEB",
+                    fill=pg.mkBrush(217, 119, 6, 235),
+                    anchor=(0.5, 1.0),
+                )
+                s_lbl.setFont(badge_font)
+                s_lbl.setPos((sel.x_start_px + sel.x_end_px) / 2.0, self._height_px - 8.0)
+                s_lbl.setZValue(39)
+                self.bscan_plot.addItem(s_lbl)
+                self._selected_bscan_items.append(s_lbl)
+
+            elif sel.source_type == "single_slice" and sel.slice_idx == s_idx:
+                pill = pg.TextItem(
+                    text=f"★ FINAL B-SCAN #{s_idx + 1}: {sel.formatted_primary()}",
+                    color="#FFFBEB",
+                    fill=pg.mkBrush(217, 119, 6, 235),
+                    anchor=(0.0, 1.0),
+                )
+                pill.setFont(badge_font)
+                pill.setPos(8.0, self._height_px - 8.0)
+                pill.setZValue(39)
+                self.bscan_plot.addItem(pill)
+                self._selected_bscan_items.append(pill)
+
+            elif sel.source_type == "volume_summary":
+                pill = pg.TextItem(
+                    text=f"★ FINAL VOLUME: {sel.formatted_primary()}",
+                    color="#FFFBEB",
+                    fill=pg.mkBrush(217, 119, 6, 225),
+                    anchor=(0.0, 1.0),
+                )
+                pill.setFont(badge_font)
+                pill.setPos(8.0, self._height_px - 8.0)
+                pill.setZValue(39)
+                self.bscan_plot.addItem(pill)
+                self._selected_bscan_items.append(pill)
 
         # Sliding Window Bounds & Visibility
         self.bscan_window.setBounds((0, self._width_px))

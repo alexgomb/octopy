@@ -2,9 +2,9 @@ cff-version: 1.2.0
 title: "OCToPy: Heidelberg Spectralis OCT & HEYEX Retinal Thickness Analyzer"
 message: "If you use OCToPy in your research, please cite it using the metadata from this file."
 type: software
-version: "3.0.0"
+version: "3.1.0"
 doi: "10.5281/zenodo.24720439"
-date-released: "2026-12-02"
+date-released: "2026-12-11"
 license: MIT
 repository-code: "https://github.com/alexgomb/octopy"
 url: "https://github.com/alexgomb/octopy"
@@ -15,9 +15,10 @@ abstract: >-
   (*.pat / .pdb / .edb / .sdb). It computes full-slice, sector-based, and single-slice
   or volumetric/range custom ROI retinal thickness from native Heidelberg ILM/BM
   segmentation (~700 axial measurements per B-scan), supports optional non-destructive
-  manual ILM/BM refinement stored in open FAIR .octopy.json project files outside the
-  NAS, and provides interactive Fundus (SLO) B-scan navigation and ROI projection for
-  preclinical and clinical vision-science studies.
+  manual ILM/BM refinement and auditable final measurement selection with live
+  verification and offline read-only provenance auditing stored in open FAIR
+  .octopy.json project files outside the NAS, and provides interactive Fundus (SLO)
+  B-scan navigation and ROI projection for preclinical and clinical vision-science studies.
 keywords:
   - Optical Coherence Tomography
   - OCT
