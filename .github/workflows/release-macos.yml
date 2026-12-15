@@ -23,8 +23,8 @@ on:
         type: choice
         options:
           - macos-latest
-          - macos-14
           - macos-15
+          - macos-26
 
 permissions:
   contents: write
