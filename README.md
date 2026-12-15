@@ -31,6 +31,20 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=for-the-badge&logo=open-source-initiative&logoColor=white" alt="MIT License" /></a>
 </p>
 
+<p>
+  <a href="https://github.com/alexgomb/octopy/releases/latest/download/OCToPy.exe"><img src="https://img.shields.io/badge/Download_for_Windows-OCToPy.exe-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows (OCToPy.exe)" /></a>
+  &nbsp;
+  <a href="https://github.com/alexgomb/octopy/releases/latest/download/OCToPy-macOS-arm64.dmg"><img src="https://img.shields.io/badge/Download_for_macOS-Apple_Silicon_.dmg-111827?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS (OCToPy-macOS-arm64.dmg)" /></a>
+</p>
+
+<p>
+  <sub>Also available: <a href="https://github.com/alexgomb/octopy/releases/latest/download/OCToPy-Windows-portable.zip">Windows Portable ZIP</a> &middot; <a href="https://github.com/alexgomb/octopy/releases/latest">Release Notes &amp; All Assets</a> &middot; <a href="#installation--usage-local-python">Linux / Python Install</a></sub>
+</p>
+
+<br />
+
+<img src="docs/demo.gif" alt="OCToPy Interactive Demo — Fundus (SLO) Scan-Line Navigation, Volumetric Pin ROIs, Final Measurement Provenance & Longitudinal Progression" width="100%" />
+
 </div>
 
 ---
@@ -164,7 +178,7 @@ flowchart TB
 
 > *Note: All animal identifiers, IDs, folder paths, and acquisition dates shown below are anonymized demonstration values. A full **Dark Mode** theme (with adaptive vector SVGs) is also included and can be toggled live via `T` or the toolbar.*
 
-![OCToPy v3.0 Interactive Analysis — Period-Filtered NAS Browser, Longitudinal Progression Chart, Dual-Slider Retinal Thickness Viewer, Volumetric Pin ROIs & Interactive Fundus (SLO) Scan-Line Overlay](docs/screenshot_light.png)
+![OCToPy v3.1.1 Interactive Analysis — Period-Filtered NAS Browser, Longitudinal Progression Chart, Dual-Slider Retinal Thickness Viewer, Volumetric Pin ROIs, ★ Final Measurement Provenance & Interactive Fundus (SLO) Scan-Line Overlay](docs/screenshot_light.png)
 
 ---
 
