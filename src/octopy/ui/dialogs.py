@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QUrl
@@ -19,8 +21,10 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QSpinBox,
+    QTextEdit,
     QVBoxLayout,
 )
 
@@ -42,6 +46,11 @@ from octopy.core.models import (
 )
 from octopy.core.nas_index import NASIndexCache
 from octopy.core.project_io import OCTProjectData
+from octopy.core.updater import (
+    UpdateCheckResult,
+    build_linux_update_command,
+    detect_git_checkout_dir,
+)
 from octopy.ui.branding import (
     create_social_icon,
     render_octopy_pixmap,
@@ -193,7 +202,12 @@ class SettingsDialog(QDialog):
 class AboutDialog(QDialog):
     """About dialog with SVG OCToPy logo, UMH · nBio banner, institutional affiliation, and social links."""
 
-    def __init__(self, theme: str = "light", parent=None) -> None:
+    def __init__(
+        self,
+        theme: str = "light",
+        on_check_updates: Callable[[], None] | None = None,
+        parent=None,
+    ) -> None:
         super().__init__(parent)
         self.setWindowTitle(f"About {APP_NAME}")
         self.setMinimumWidth(510)
@@ -303,6 +317,17 @@ class AboutDialog(QDialog):
         layout.addLayout(social_row)
 
         btn_row = QHBoxLayout()
+        self.btn_check_updates = QPushButton("Check for Updates...")
+        self.btn_check_updates.setToolTip("Check GitHub Releases for a newer version of OCToPy")
+        if on_check_updates is not None:
+            def _trigger_updates() -> None:
+                self.accept()
+                on_check_updates()
+
+            self.btn_check_updates.clicked.connect(_trigger_updates)
+            btn_row.addWidget(self.btn_check_updates)
+        else:
+            self.btn_check_updates.setVisible(False)
         btn_row.addStretch(1)
         close_btn = QPushButton("Close")
         close_btn.setObjectName("PrimaryButton")
@@ -575,3 +600,189 @@ class MeasurementAuditDialog(QDialog):
         if cb is not None:
             cb.setText(self.build_audit_summary_text())
         self.btn_copy.setText("Copied ✓")
+
+
+class UpdateDialog(QDialog):
+    """Platform-aware update check dialog backed by GitHub Releases."""
+
+    def __init__(
+        self,
+        result: UpdateCheckResult,
+        theme: str = "light",
+        platform_name: str | None = None,
+        repo_dir: Path | None = None,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self._result = result
+        self._platform = (platform_name or sys.platform).lower()
+        self._repo_dir = repo_dir if repo_dir is not None else detect_git_checkout_dir()
+        self._linux_cmd = build_linux_update_command(self._repo_dir)
+
+        self.setWindowTitle(f"{APP_NAME} — Check for Updates")
+        self.setMinimumWidth(640)
+
+        pal = get_palette(theme)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 14)
+        layout.setSpacing(12)
+
+        # --- Banner Header ---
+        banner = QFrame()
+        if not result.ok:
+            b_bg, b_border, pill_bg, pill_fg, pill_text, headline = (
+                pal.warn_bg,
+                pal.warn_fg,
+                pal.warn_bg,
+                pal.warn_fg,
+                "⚠ Check Failed",
+                "Could not check GitHub for updates",
+            )
+        elif result.update_available:
+            b_bg, b_border, pill_bg, pill_fg, pill_text, headline = (
+                pal.selected_bg,
+                pal.selected_border,
+                pal.selected_bg,
+                pal.selected_fg,
+                f"⬆ Update Available (v{result.latest_version})",
+                f"A new version of {APP_NAME} is available",
+            )
+        else:
+            b_bg, b_border, pill_bg, pill_fg, pill_text, headline = (
+                pal.ok_bg,
+                pal.ok_fg,
+                pal.ok_bg,
+                pal.ok_fg,
+                "✓ Up to Date",
+                f"{APP_NAME} is up to date",
+            )
+
+        banner.setStyleSheet(
+            f"QFrame {{ background: {b_bg}; border: 1.5px solid {b_border}; border-radius: 8px; }}"
+        )
+        b_lay = QHBoxLayout(banner)
+        b_lay.setContentsMargins(12, 10, 12, 10)
+        b_lay.setSpacing(12)
+
+        left_col = QVBoxLayout()
+        left_col.setSpacing(2)
+        self.lbl_headline = QLabel(headline)
+        self.lbl_headline.setStyleSheet(
+            f"font-size: 13px; font-weight: 700; color: {pal.text_primary}; border: none; background: transparent;"
+        )
+        if result.ok:
+            pub = f" ({result.published_at})" if result.published_at else ""
+            sub_txt = f"Installed v{result.current_version}  ·  Latest v{result.latest_version}{pub}"
+        else:
+            sub_txt = f"Installed v{result.current_version}"
+        self.lbl_versions = QLabel(sub_txt)
+        self.lbl_versions.setStyleSheet(
+            f"font-size: 11px; color: {pal.text_muted}; border: none; background: transparent;"
+        )
+        left_col.addWidget(self.lbl_headline)
+        left_col.addWidget(self.lbl_versions)
+        b_lay.addLayout(left_col, stretch=1)
+
+        self.lbl_status_pill = QLabel(pill_text)
+        self.lbl_status_pill.setStyleSheet(
+            f"QLabel {{ background: {pill_bg}; color: {pill_fg}; border: 1px solid {b_border}; "
+            f"border-radius: 5px; padding: 4px 10px; font-weight: 700; font-size: 11px; }}"
+        )
+        b_lay.addWidget(self.lbl_status_pill)
+        layout.addWidget(banner)
+
+        # --- Error message OR Release Notes ---
+        if not result.ok:
+            self.lbl_error = QLabel(result.error)
+            self.lbl_error.setWordWrap(True)
+            layout.addWidget(self.lbl_error)
+            self.notes_view = None
+        else:
+            self.lbl_error = None
+            if result.release_notes:
+                notes_grp = QGroupBox(f"Release Notes ({result.release_name or f'v{result.latest_version}'})")
+                notes_lay = QVBoxLayout(notes_grp)
+                notes_lay.setContentsMargins(10, 8, 10, 8)
+                self.notes_view = QTextEdit()
+                self.notes_view.setReadOnly(True)
+                self.notes_view.setMinimumHeight(130)
+                self.notes_view.setMaximumHeight(220)
+                self.notes_view.setStyleSheet(
+                    f"QTextEdit {{ background: {pal.plot_bg}; color: {pal.text_primary}; "
+                    f"border: 1px solid {pal.grid}; border-radius: 5px; padding: 6px; }}"
+                )
+                self.notes_view.setMarkdown(result.release_notes)
+                notes_lay.addWidget(self.notes_view)
+                layout.addWidget(notes_grp)
+            else:
+                self.notes_view = None
+
+        # --- Linux / Source Update Commands (shown on Linux or local git checkout) ---
+        show_linux_box = (
+            self._platform.startswith("linux") or self._repo_dir is not None
+        ) and result.recommended_asset is None
+        self.linux_cmd_box: QPlainTextEdit | None = None
+        self.btn_copy_cmd: QPushButton | None = None
+
+        if show_linux_box and (result.update_available or not result.ok):
+            cmd_grp = QGroupBox("Update on Linux (Git / Python Source)")
+            cmd_lay = QVBoxLayout(cmd_grp)
+            cmd_lay.setContentsMargins(10, 8, 10, 8)
+            cmd_lay.setSpacing(6)
+
+            self.linux_cmd_box = QPlainTextEdit()
+            self.linux_cmd_box.setReadOnly(True)
+            self.linux_cmd_box.setPlainText(self._linux_cmd)
+            self.linux_cmd_box.setFixedHeight(84)
+            self.linux_cmd_box.setStyleSheet(
+                f"font-family: monospace; font-size: 11px; background: {pal.plot_bg}; "
+                f"color: {pal.text_primary}; border: 1px solid {pal.grid}; border-radius: 5px;"
+            )
+            cmd_lay.addWidget(self.linux_cmd_box)
+
+            copy_row = QHBoxLayout()
+            self.btn_copy_cmd = QPushButton("Copy Update Command")
+            self.btn_copy_cmd.clicked.connect(self._copy_linux_command)
+            copy_row.addWidget(self.btn_copy_cmd)
+            copy_row.addStretch(1)
+            cmd_lay.addLayout(copy_row)
+            layout.addWidget(cmd_grp)
+
+        # --- Action Buttons ---
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+
+        self.btn_download: QPushButton | None = None
+        if result.ok and result.update_available and result.recommended_asset is not None:
+            asset = result.recommended_asset
+            size_part = f" ({asset.size_mb_str})" if asset.size_mb_str else ""
+            self.btn_download = QPushButton(f"Download {asset.name}{size_part}")
+            self.btn_download.setObjectName("PrimaryButton")
+            self.btn_download.setToolTip(asset.download_url)
+            self.btn_download.clicked.connect(
+                lambda: QDesktopServices.openUrl(QUrl(asset.download_url))
+            )
+            btn_row.addWidget(self.btn_download)
+
+        self.btn_open_releases = QPushButton("Open Releases")
+        self.btn_open_releases.setToolTip(result.release_url)
+        self.btn_open_releases.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(result.release_url))
+        )
+        btn_row.addWidget(self.btn_open_releases)
+
+        btn_row.addStretch(1)
+        self.btn_close = QPushButton("Close")
+        if self.btn_download is None:
+            self.btn_close.setObjectName("PrimaryButton")
+        self.btn_close.clicked.connect(self.accept)
+        btn_row.addWidget(self.btn_close)
+        layout.addLayout(btn_row)
+
+    def _copy_linux_command(self) -> None:
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(self._linux_cmd)
+        if self.btn_copy_cmd is not None:
+            self.btn_copy_cmd.setText("Copied ✓")
+

@@ -50,6 +50,9 @@ def default_local_cache_path() -> Path:
     return cache_dir / "nas_cache.sqlite3"
 
 
+CURRENT_PDB_PARSER_VERSION = 2
+
+
 class NASIndexCache:
     """Local SQLite metadata cache for HEYEX *.pat directories (never stored on the NAS)."""
 
@@ -82,6 +85,7 @@ class NASIndexCache:
                     edb_count INTEGER DEFAULT 0,
                     sdb_count INTEGER DEFAULT 0,
                     pat_mtime_ns INTEGER DEFAULT 0,
+                    parser_version INTEGER DEFAULT 1,
                     PRIMARY KEY (nas_root, pat_folder)
                 )
                 """
@@ -90,6 +94,8 @@ class NASIndexCache:
             cols = {row["name"] for row in conn.execute("PRAGMA table_info(pat_index)").fetchall()}
             if "pat_mtime_ns" not in cols:
                 conn.execute("ALTER TABLE pat_index ADD COLUMN pat_mtime_ns INTEGER DEFAULT 0")
+            if "parser_version" not in cols:
+                conn.execute("ALTER TABLE pat_index ADD COLUMN parser_version INTEGER DEFAULT 1")
             conn.commit()
 
     def load_root_map(self, nas_root: Path) -> dict[str, dict]:
@@ -121,6 +127,7 @@ class NASIndexCache:
                 r.edb_count,
                 r.sdb_count,
                 r.pat_mtime_ns,
+                CURRENT_PDB_PARSER_VERSION,
             )
             for r in records
         ]
@@ -130,8 +137,8 @@ class NASIndexCache:
                 INSERT OR REPLACE INTO pat_index (
                     nas_root, pat_folder, pdb_filename, pdb_mtime_ns, pdb_size,
                     patient_db_id, first_name, surname, patient_id, sex, dob,
-                    edb_count, sdb_count, pat_mtime_ns
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    edb_count, sdb_count, pat_mtime_ns, parser_version
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 payload,
             )
@@ -184,6 +191,26 @@ def _record_from_cache_row(pat_dir: Path, row: dict, pat_mtime_ns: int = 0) -> N
     )
 
 
+def _cache_row_missing_name(cached: dict | None) -> bool:
+    """Return True when a legacy cache row (parser_version < current) has a .pdb but blank names.
+
+    Self-heals rows cached by pre-v3.1.1 versions that failed to decode non-ASCII
+    (Windows-1252 / Latin-1) HEYEX patient names exactly once, while preserving
+    zero-SMB-call cache hits for genuinely nameless/placeholder .pdb files thereafter.
+    """
+    if not cached:
+        return False
+    if int(cached.get("parser_version") or 1) >= CURRENT_PDB_PARSER_VERSION:
+        return False
+    if not str(cached.get("pdb_filename") or "").strip():
+        return False
+    return not (
+        str(cached.get("first_name") or "").strip()
+        or str(cached.get("surname") or "").strip()
+        or str(cached.get("patient_id") or "").strip()
+    )
+
+
 def _read_single_pat_folder(
     folder_name: str,
     pat_dir: Path,
@@ -203,6 +230,7 @@ def _read_single_pat_folder(
 
     if (
         cached is not None
+        and not _cache_row_missing_name(cached)
         and cached["pdb_filename"] == pdb_name
         and int(cached["pdb_mtime_ns"]) == mtime_ns
         and int(cached["pdb_size"]) == size
@@ -299,6 +327,7 @@ def scan_patients_directory(
         if (
             not force_refresh
             and cached is not None
+            and not _cache_row_missing_name(cached)
             and pat_mtime_ns > 0
             and int(cached.get("pat_mtime_ns") or 0) == pat_mtime_ns
         ):

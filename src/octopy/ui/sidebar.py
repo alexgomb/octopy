@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import unicodedata
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -65,6 +66,12 @@ from octopy.ui.branding import render_octopy_pixmap, render_umh_nbio_pixmap
 # ---------------------------------------------------------------------------
 
 
+def _fold_search_text(text: str) -> str:
+    """Fold accents and case so typing 'Monaco' matches 'Mónaco' (and vice versa)."""
+    decomposed = unicodedata.normalize("NFKD", text or "")
+    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn").casefold()
+
+
 class NASPatientTableModel(QAbstractTableModel):
     """High-performance virtual table model backing the searchable HEYEX animal list."""
 
@@ -121,10 +128,10 @@ class NASPatientTableModel(QAbstractTableModel):
             )
         elif role == Qt.ItemDataRole.UserRole:
             p = rec.patient
-            return (
+            return _fold_search_text(
                 f"{p.display_name} {p.first_name} {p.surname} {p.patient_id} "
                 f"{rec.pat_folder} {rec.modified_date_str}"
-            ).lower()
+            )
         elif role == Qt.ItemDataRole.TextAlignmentRole and col == 1:
             return int(Qt.AlignmentFlag.AlignCenter)
         return None
@@ -512,7 +519,9 @@ class SidebarWidget(QWidget):
         self.nas_proxy.setFilterCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         self.nas_proxy.setFilterRole(Qt.ItemDataRole.UserRole)
         self.nas_proxy.setFilterKeyColumn(0)
-        self.edit_nas_search.textChanged.connect(self.nas_proxy.setFilterFixedString)
+        self.edit_nas_search.textChanged.connect(
+            lambda txt: self.nas_proxy.setFilterFixedString(_fold_search_text(txt))
+        )
 
         self.tbl_nas_patients = QTableView()
         self.tbl_nas_patients.setModel(self.nas_proxy)

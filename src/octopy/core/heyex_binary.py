@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import struct
 import tempfile
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -205,8 +206,49 @@ def _clean_text(value: str | bytes | None) -> str:
     if value is None:
         return ""
     if isinstance(value, bytes):
-        value = value.decode("latin-1", errors="ignore")
+        return _decode_heyex_cstr(value)
     return value.replace("\x00", "").strip()
+
+
+def _decode_heyex_cstr(raw: bytes) -> str:
+    """Decode a NUL-terminated fixed-width HEYEX string field safely.
+
+    HEYEX on Spanish/European Windows workstations writes extended characters
+    (e.g. ``ó`` = ``0xF3``, ``ñ`` = ``0xF1``, ``ü`` = ``0xFC``) using Windows-1252 / Latin-1.
+    Try strict UTF-8 first, then CP1252, and finally Latin-1 so accented names never fail.
+    """
+    head = raw.split(b"\x00", 1)[0]
+    if not head:
+        return ""
+    for enc in ("utf-8", "cp1252", "latin-1"):
+        try:
+            return head.decode(enc).strip()
+        except UnicodeDecodeError:
+            continue
+    return head.decode("latin-1", errors="ignore").strip()
+
+
+def _parse_patient_chunk_9(
+    raw_pat: bytes,
+) -> tuple[str, str, str, date | str | None, str, str]:
+    """Parse Heidelberg HEYEX chunk type 9 (127-byte fixed patient metadata layout).
+
+    Avoids ``oct_converter``'s ASCII-only ``PaddedString`` struct so non-ASCII patient
+    names (e.g. ``Mouse 101 Mónaco``) decode cleanly without raising ``StringError``.
+
+    Returns:
+        ``(first_name, surname, title, dob, sex, patient_id)``
+    """
+    if len(raw_pat) < 127:
+        raise ValueError(f"Expected >= 127 bytes for HEYEX chunk 9, got {len(raw_pat)}")
+    first_name = _decode_heyex_cstr(raw_pat[0:31])
+    surname = _decode_heyex_cstr(raw_pat[31:82])
+    title = _decode_heyex_cstr(raw_pat[82:97])
+    (birthdate_raw,) = struct.unpack("<I", raw_pat[97:101])
+    sex = _decode_heyex_cstr(raw_pat[101:102])
+    patient_id = _decode_heyex_cstr(raw_pat[102:127])
+    dob = parse_heyex_birthdate(birthdate_raw)
+    return first_name, surname, title, dob, sex, patient_id
 
 
 def _parse_chunk_laterality_byte(raw: bytes, byte_offset: int) -> str:
@@ -238,24 +280,30 @@ def parse_pdb(pdb_path: Path, pat_folder: str = "") -> PatientMetadata:
             for start, _size, pat_id, _study, _series, _slice_id, ctype in entries:
                 if ctype != 9:
                     continue
-                f.seek(start + byte_skip)
-                raw_chunk = f.read(60)
-                if len(raw_chunk) < 60:
+                try:
+                    f.seek(start + byte_skip)
+                    raw_chunk = f.read(60)
+                    if len(raw_chunk) < 60:
+                        continue
+                    chunk = e2e_binary.chunk_structure.parse(raw_chunk)
+                    if chunk.type != 9:
+                        continue
+                    raw_pat = f.read(127)
+                    if len(raw_pat) < 127:
+                        continue
+                    first_name, surname, _title, dob, sex, patient_id = _parse_patient_chunk_9(
+                        raw_pat
+                    )
+                    # Entries are sorted chronologically; do NOT break so newer appended records win.
+                    meta.patient_db_id = chunk.patient_db_id or pat_id or meta.patient_db_id
+                    meta.first_name = first_name
+                    meta.surname = surname
+                    meta.patient_id = patient_id
+                    meta.sex = sex
+                    meta.dob = dob
+                except Exception:
+                    # Isolate per-chunk failures so one malformed record never drops later updates.
                     continue
-                chunk = e2e_binary.chunk_structure.parse(raw_chunk)
-                if chunk.type != 9:
-                    continue
-                raw_pat = f.read(127)
-                if len(raw_pat) < 127:
-                    continue
-                pdata = e2e_binary.patient_id_structure.parse(raw_pat)
-                # Entries are sorted chronologically; do NOT break so newer appended records win.
-                meta.patient_db_id = chunk.patient_db_id or pat_id or meta.patient_db_id
-                meta.first_name = _clean_text(pdata.first_name)
-                meta.surname = _clean_text(pdata.surname)
-                meta.patient_id = _clean_text(pdata.patient_id)
-                meta.sex = _clean_text(pdata.sex)
-                meta.dob = parse_heyex_birthdate(pdata.birthdate)
     except Exception:
         # Never fail indexing on a single corrupted/locked .pdb; keep folder fallback metadata.
         pass
@@ -281,74 +329,82 @@ def parse_edb(edb_path: Path) -> EDBStudyData:
             for start, _size, _pat, _study, _series, _slice, ctype in entries:
                 if ctype not in (3, 5, 9, 11, 10004, 10019):
                     continue
-                f.seek(start + byte_skip)
-                raw_chunk = f.read(60)
-                if len(raw_chunk) < 60:
-                    continue
-                chunk = e2e_binary.chunk_structure.parse(raw_chunk)
-                vkey = f"{chunk.patient_db_id}_{chunk.study_id}_{chunk.series_id}"
-                slice_idx = chunk.slice_id // 2
+                try:
+                    f.seek(start + byte_skip)
+                    raw_chunk = f.read(60)
+                    if len(raw_chunk) < 60:
+                        continue
+                    chunk = e2e_binary.chunk_structure.parse(raw_chunk)
+                    vkey = f"{chunk.patient_db_id}_{chunk.study_id}_{chunk.series_id}"
+                    slice_idx = chunk.slice_id // 2
 
-                if chunk.type == 10019:
-                    raw_c = f.read(16)
-                    if len(raw_c) < 16:
-                        continue
-                    cd = e2e_binary.contour_structure.parse(raw_c)
-                    if cd.width > 0:
-                        buf = f.read(cd.width * 4)
-                        if len(buf) == cd.width * 4:
-                            vals = np.frombuffer(buf, dtype=np.float32).copy()
-                            vals[(vals < 1e-9) | (vals >= _FLOAT32_MAX * 0.99)] = np.nan
-                            # Chronological order: overwrite if valid data or not yet set
-                            existing = result.contours[vkey][cd.id].get(slice_idx)
-                            if existing is None or np.any(~np.isnan(vals)):
-                                result.contours[vkey][cd.id][slice_idx] = vals
-                elif chunk.type == 10004:
-                    raw_bm = f.read(104)
-                    if len(raw_bm) < 104:
-                        continue
-                    bm = e2e_binary.bscan_metadata.parse(raw_bm)
-                    scaley = float(bm.scaley) if bm.scaley and bm.scaley > 0 else DEFAULT_SCALEY_MM
-                    rec = BScanMetaRecord(
-                        img_size_x=int(bm.imgSizeX),
-                        img_size_y=int(bm.imgSizeY),
-                        scaley_mm=scaley,
-                        pos=(float(bm.posX1), float(bm.posY1), float(bm.posX2), float(bm.posY2)),
-                        acquisition_date=parse_windows_filetime(int(bm.acquisitionTime)),
-                        num_images=int(bm.numImages),
-                    )
-                    result.bscan_meta[vkey][slice_idx] = rec
-                elif chunk.type == 11:
-                    raw_lat = f.read(20)
-                    if len(raw_lat) < 20:
-                        continue
-                    lat = e2e_binary.lat_structure.parse(raw_lat)
-                    lat_str = _clean_text(lat.laterality).upper()
-                    if lat_str in ("L", "R"):
-                        lat_from_c11[vkey] = lat_str
-                elif chunk.type == 5:
-                    lat_str = _parse_chunk_laterality_byte(f.read(4), 2)
-                    if lat_str:
-                        lat_from_c5[vkey] = lat_str
-                elif chunk.type == 3:
-                    lat_str = _parse_chunk_laterality_byte(f.read(6), 4)
-                    if lat_str:
-                        lat_from_c3[vkey] = lat_str
-                elif chunk.type == 9:
-                    raw_pat = f.read(127)
-                    if len(raw_pat) < 127:
-                        continue
-                    pdata = e2e_binary.patient_id_structure.parse(raw_pat)
-                    result.latest_patient = PatientMetadata(
-                        patient_db_id=chunk.patient_db_id or None,
-                        first_name=_clean_text(pdata.first_name),
-                        surname=_clean_text(pdata.surname),
-                        patient_id=_clean_text(pdata.patient_id),
-                        sex=_clean_text(pdata.sex),
-                        dob=parse_heyex_birthdate(pdata.birthdate),
-                        source_type="e2e",
-                        source_path=str(edb_path),
-                    )
+                    if chunk.type == 10019:
+                        raw_c = f.read(16)
+                        if len(raw_c) < 16:
+                            continue
+                        cd = e2e_binary.contour_structure.parse(raw_c)
+                        if cd.width > 0:
+                            buf = f.read(cd.width * 4)
+                            if len(buf) == cd.width * 4:
+                                vals = np.frombuffer(buf, dtype=np.float32).copy()
+                                vals[(vals < 1e-9) | (vals >= _FLOAT32_MAX * 0.99)] = np.nan
+                                # Chronological order: overwrite if valid data or not yet set
+                                existing = result.contours[vkey][cd.id].get(slice_idx)
+                                if existing is None or np.any(~np.isnan(vals)):
+                                    result.contours[vkey][cd.id][slice_idx] = vals
+                    elif chunk.type == 10004:
+                        raw_bm = f.read(104)
+                        if len(raw_bm) < 104:
+                            continue
+                        bm = e2e_binary.bscan_metadata.parse(raw_bm)
+                        scaley = (
+                            float(bm.scaley) if bm.scaley and bm.scaley > 0 else DEFAULT_SCALEY_MM
+                        )
+                        rec = BScanMetaRecord(
+                            img_size_x=int(bm.imgSizeX),
+                            img_size_y=int(bm.imgSizeY),
+                            scaley_mm=scaley,
+                            pos=(float(bm.posX1), float(bm.posY1), float(bm.posX2), float(bm.posY2)),
+                            acquisition_date=parse_windows_filetime(int(bm.acquisitionTime)),
+                            num_images=int(bm.numImages),
+                        )
+                        result.bscan_meta[vkey][slice_idx] = rec
+                    elif chunk.type == 11:
+                        raw_lat = f.read(20)
+                        if len(raw_lat) < 20:
+                            continue
+                        lat = e2e_binary.lat_structure.parse(raw_lat)
+                        lat_str = _clean_text(lat.laterality).upper()
+                        if lat_str in ("L", "R"):
+                            lat_from_c11[vkey] = lat_str
+                    elif chunk.type == 5:
+                        lat_str = _parse_chunk_laterality_byte(f.read(4), 2)
+                        if lat_str:
+                            lat_from_c5[vkey] = lat_str
+                    elif chunk.type == 3:
+                        lat_str = _parse_chunk_laterality_byte(f.read(6), 4)
+                        if lat_str:
+                            lat_from_c3[vkey] = lat_str
+                    elif chunk.type == 9:
+                        raw_pat = f.read(127)
+                        if len(raw_pat) < 127:
+                            continue
+                        first_name, surname, _title, dob, sex, patient_id = _parse_patient_chunk_9(
+                            raw_pat
+                        )
+                        result.latest_patient = PatientMetadata(
+                            patient_db_id=chunk.patient_db_id or None,
+                            first_name=first_name,
+                            surname=surname,
+                            patient_id=patient_id,
+                            sex=sex,
+                            dob=dob,
+                            source_type="e2e",
+                            source_path=str(edb_path),
+                        )
+                except Exception:
+                    # Isolate per-chunk failures so one malformed chunk never aborts the rest of the file.
+                    continue
     except Exception:
         pass
 
