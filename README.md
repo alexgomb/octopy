@@ -21,7 +21,7 @@
 **Heidelberg Spectralis OCT & HEYEX NAS retinal thickness analyzer and batch exporter — built for cross-platform preclinical and clinical vision-science workflows.**
 
 <p>
-  <a href="https://github.com/alexgomb/octopy/releases"><img src="https://img.shields.io/badge/Version-v3.1.0-0F766E?style=for-the-badge" alt="Version v3.1.0" /></a>
+  <a href="https://github.com/alexgomb/octopy/releases"><img src="https://img.shields.io/badge/Version-v3.1.1-0F766E?style=for-the-badge" alt="Version v3.1.1" /></a>
   <a href="https://doi.org/10.5281/zenodo.24720439"><img src="https://img.shields.io/badge/DOI-10.5281%2Fzenodo.24720439-1D4ED8?style=for-the-badge&logo=zenodo&logoColor=white" alt="Zenodo DOI 10.5281/zenodo.24720439" /></a>
   <a href="https://github.com/alexgomb/octopy/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-Linux%20%7C%20Windows%20%7C%20macOS-2563EB?style=for-the-badge&logo=githubactions&logoColor=white" alt="CI Workflows" /></a>
   <a href="https://github.com/alexgomb/octopy/actions/workflows/release-windows.yml"><img src="https://img.shields.io/badge/Windows-.exe%20Build-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows Executables" /></a>
@@ -81,7 +81,7 @@ In addition to extracting anatomically scaled B-scans and SLO fundus images from
   <img src="https://img.shields.io/badge/OpenCV%20Headless-Scaling%20%26%20Overlays-5C3EE8?style=for-the-badge&logo=opencv&logoColor=white" alt="OpenCV Headless" />
   <img src="https://img.shields.io/badge/OpenPyXL-Multi--Sheet%20.xlsx-1D6F42?style=for-the-badge" alt="OpenPyXL" />
   <img src="https://img.shields.io/badge/SQLite-Local%20NAS%20Cache-003B57?style=for-the-badge&logo=sqlite&logoColor=white" alt="SQLite" />
-  <img src="https://img.shields.io/badge/pytest-66%20Tests-0A9EDC?style=for-the-badge&logo=pytest&logoColor=white" alt="pytest" />
+  <img src="https://img.shields.io/badge/pytest-77%20Tests-0A9EDC?style=for-the-badge&logo=pytest&logoColor=white" alt="pytest" />
   <img src="https://img.shields.io/badge/Ruff-Linter-D7FF64?style=for-the-badge&logo=ruff&logoColor=1E293B" alt="Ruff" />
 </p>
 
@@ -156,7 +156,7 @@ flowchart TB
 | **Safety & FAIR I/O** | `safety.py`, `project_io.py` | Centralized `validate_output_path_outside_sources` guard, `.octopy.json` v3.1 save/relink/verify (v3.0 backward-compatible), and SHA-256-verified unmodified `.e2e` copy |
 | **Exporters & Batch** | `src/octopy/core/exporters.py` | Rectangular UTF-8-BOM CSVs (summary, slices/sectors, ROIs, optional selected measurement & longitudinal), multi-sheet formatted `.xlsx`, PNG/TIFF/Fundus images, batch processor |
 | **Desktop UI** | `src/octopy/ui/*.py` | `PySide6` + `PyQtGraph` interactive workstation, 1-click Final Measurement bar & offline Audit Dialog, optional ILM/BM editor, click-to-navigate SLO overlay, longitudinal strip, Light/Dark QSS |
-| **Automated Tests** | `tests/test_*.py` | `ruff` + `pytest` + `pytest-qt` (**66 automated unit, HEYEX laterality, read-only safety, spline, project I/O, measurement provenance & verification, SLO geometry & headless UI tests**) |
+| **Automated Tests** | `tests/test_*.py` | `ruff` + `pytest` + `pytest-qt` (**77 automated unit, non-ASCII HEYEX, read-only safety, spline, project I/O, measurement provenance & verification, SLO geometry, update checker & headless UI tests**) |
 
 ---
 
@@ -300,6 +300,16 @@ QT_QPA_PLATFORM=offscreen pytest -v
 ---
 
 ## Changelog
+
+### [3.1.1] — 2026-12-15
+
+#### Fixed
+- **Non-ASCII / Accented HEYEX Patient Names (`.pdb`, `.edb`, `.e2e`):** Replaced `oct-converter`'s ASCII-only `patient_id_structure` call in `src/octopy/core/heyex_binary.py` with a dedicated 127-byte chunk-9 parser decoding NUL-terminated strings via UTF-8 → Windows-1252 (`cp1252`) → Latin-1 fallback (fixing Spanish/European characters such as `ó`, `á`, `é`, `í`, `ú`, `ñ`, `ü`, `º` that previously caused `.pat` folder-name fallback), and isolated per-chunk parsing errors so a malformed chunk never aborts subsequent contours or laterality chunks.
+- **Automatic Local NAS Cache Self-Healing:** Added a `parser_version` migration column to `NASIndexCache` (`src/octopy/core/nas_index.py`) so previously cached blank-name entries re-parse automatically once without requiring a manual cache wipe.
+
+#### Added
+- **Check for Updates (`Help → Check for Updates...` & `About`):** Added a zero-dependency, strictly on-demand background GitHub Releases update checker (`src/octopy/core/updater.py`) and platform-aware `UpdateDialog` offering direct Windows/macOS installer links or copyable Linux `git pull` update commands without automatic network calls on startup.
+- **Accent-Insensitive NAS Animal Search:** Folded diacritics in the HEYEX NAS search box (`src/octopy/ui/sidebar.py`) so unaccented queries (e.g. `monaco`) seamlessly match accented patient names (e.g. `Mónaco`).
 
 ### [3.1.0] — 2026-12-11
 

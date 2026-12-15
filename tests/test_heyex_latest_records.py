@@ -233,3 +233,149 @@ def test_nas_cache_invalidates_when_pdb_modified_in_place_without_dir_mtime_chan
     recs2 = scan_patients_directory(patients_dir, cache=cache, force_refresh=False)
     assert len(recs2) == 1
     assert recs2[0].patient.display_name == "Mouse 2338"
+
+
+def _pack_raw_patient_payload(
+    first_name: str,
+    surname: str,
+    *,
+    title: str = "",
+    birthdate: int = 20250101,
+    sex: str = "M",
+    patient_id: str = "",
+    encoding: str = "cp1252",
+) -> bytes:
+    """Build exact 127-byte HEYEX chunk-9 payload using CP1252/Latin-1/UTF-8 bytes."""
+    import struct
+
+    def _pad(text: str, width: int) -> bytes:
+        enc = text.encode(encoding)[:width]
+        return enc + b"\x00" * (width - len(enc))
+
+    return (
+        _pad(first_name, 31)
+        + _pad(surname, 51)
+        + _pad(title, 15)
+        + struct.pack("<I", birthdate)
+        + _pad(sex, 1)
+        + _pad(patient_id, 25)
+    )
+
+
+def test_parse_pdb_decodes_cp1252_accented_spanish_names(tmp_path: Path) -> None:
+    """Accented Windows-1252 characters (e.g. 'Mónaco', 'España', 'ü', 'º') must not fall back to *.pat."""
+    pdb_path = tmp_path / "00009101.pdb"
+    _build_synthetic_cmdb_file(
+        pdb_path,
+        [
+            (
+                9101,
+                0xFFFFFFFF,
+                0xFFFFFFFF,
+                -1,
+                9,
+                _pack_raw_patient_payload(
+                    "Mouse 101 Cage Mónaco",
+                    "Mouse 101 Cage Mónaco",
+                    patient_id="Nº12-España-ü",
+                    encoding="cp1252",
+                ),
+            )
+        ],
+    )
+    meta = parse_pdb(pdb_path, pat_folder="00009101.pat")
+    assert meta.first_name == "Mouse 101 Cage Mónaco"
+    assert meta.surname == "Mouse 101 Cage Mónaco"
+    assert meta.display_name == "Mouse 101 Cage Mónaco"
+    assert meta.patient_id == "Nº12-España-ü"
+    assert meta.sex == "M"
+
+
+def test_parse_edb_decodes_cp1252_patient_and_preserves_subsequent_chunks(tmp_path: Path) -> None:
+    """An accented chunk 9 in an .edb/.e2e file must decode cleanly without aborting later chunks."""
+    edb_path = tmp_path / "00005100.edb"
+    _build_synthetic_cmdb_file(
+        edb_path,
+        [
+            # Accented chunk 9 first (as in standalone .e2e exports)
+            (
+                9101,
+                5100,
+                29100,
+                -1,
+                9,
+                _pack_raw_patient_payload("Mouse 101 Cage Mónaco", "Mouse 101 Cage Mónaco"),
+            ),
+            # Malformed truncated chunk 11 that must be skipped without breaking later valid chunks
+            (9101, 5100, 29100, -1, 11, b"\x00\x01"),
+            # Valid updated laterality chunk 5 after chunk 9
+            (9101, 5100, 29100, 0, 5, _pack_chunk5("L")),
+        ],
+    )
+    ed = parse_edb(edb_path)
+    assert ed.latest_patient is not None
+    assert ed.latest_patient.display_name == "Mouse 101 Cage Mónaco"
+    assert ed.laterality["9101_5100_29100"] == "L"
+
+
+def test_nas_cache_self_heals_previously_cached_empty_name_rows(tmp_path: Path) -> None:
+    """Rows cached earlier with blank names (due to ASCII decode failure) must auto-heal on next scan."""
+    from octopy.core.models import NASPatientRecord, PatientMetadata
+
+    patients_dir = tmp_path / "patients"
+    pat_dir = patients_dir / "00009101.pat"
+    pat_dir.mkdir(parents=True)
+    pdb_path = pat_dir / "00009101.pdb"
+    _build_synthetic_cmdb_file(
+        pdb_path,
+        [
+            (
+                9101,
+                0xFFFFFFFF,
+                0xFFFFFFFF,
+                -1,
+                9,
+                _pack_raw_patient_payload("Mouse 101 Cage Mónaco", "Mouse 101 Cage Mónaco"),
+            )
+        ],
+    )
+
+    pat_stat = pat_dir.stat()
+    pdb_stat = pdb_path.stat()
+    cache = NASIndexCache(tmp_path / "cache.sqlite3")
+    # Simulate stale v3.1.0 cache row that matched exact mtimes/size but stored blank name fields
+    stale = NASPatientRecord(
+        pat_dir=pat_dir,
+        pat_folder="00009101.pat",
+        pdb_filename="00009101.pdb",
+        pdb_mtime_ns=int(pdb_stat.st_mtime_ns),
+        pdb_size=int(pdb_stat.st_size),
+        patient=PatientMetadata(
+            patient_db_id=9101,
+            pat_folder="00009101.pat",
+            first_name="",
+            surname="",
+            patient_id="",
+            source_type="heyex_nas",
+            source_path=str(pat_dir),
+        ),
+        edb_count=0,
+        sdb_count=0,
+        pat_mtime_ns=int(pat_stat.st_mtime_ns),
+    )
+    cache.upsert_records(patients_dir, [stale])
+    # Downgrade row to legacy pre-v3.1.1 parser_version = 1 (as on existing user machines)
+    with cache._connect() as conn:
+        conn.execute("UPDATE pat_index SET parser_version = 1 WHERE pat_folder = '00009101.pat'")
+        conn.commit()
+
+    # Scan WITHOUT force_refresh: must detect legacy blank cached name and re-parse .pdb automatically!
+    recs = scan_patients_directory(patients_dir, cache=cache, force_refresh=False)
+    assert len(recs) == 1
+    assert recs[0].patient.display_name == "Mouse 101 Cage Mónaco"
+
+    # Confirm the healed name and upgraded parser_version=2 were persisted back into SQLite cache
+    healed_row = cache.load_root_map(patients_dir)["00009101.pat"]
+    assert healed_row["first_name"] == "Mouse 101 Cage Mónaco"
+    assert healed_row["parser_version"] == 2
+

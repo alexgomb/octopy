@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QSettings, Qt, QThread, Signal
 from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -61,14 +61,29 @@ from octopy.core.project_io import (
     resolve_series_source_file,
     save_project_json,
 )
+from octopy.core.updater import UpdateCheckResult, check_for_updates
 from octopy.ui.batch_tab import BatchTabWidget
 from octopy.ui.branding import create_octopy_icon
-from octopy.ui.dialogs import AboutDialog, MeasurementAuditDialog, SettingsDialog
+from octopy.ui.dialogs import AboutDialog, MeasurementAuditDialog, SettingsDialog, UpdateDialog
 from octopy.ui.longitudinal_widget import LongitudinalTimelineWidget
 from octopy.ui.metrics_panel import MetricsPanelWidget
 from octopy.ui.sidebar import SidebarWidget
 from octopy.ui.themes import SUPPORTED_THEMES, get_stylesheet
 from octopy.ui.viewer import OCTViewerWidget
+
+
+class UpdateCheckWorker(QThread):
+    """Background worker querying GitHub Releases without blocking the GUI thread."""
+
+    finished_check = Signal(object)  # UpdateCheckResult
+
+    def __init__(self, current_version: str = __version__, parent=None) -> None:
+        super().__init__(parent)
+        self._current_version = current_version
+
+    def run(self) -> None:
+        result = check_for_updates(current_version=self._current_version)
+        self.finished_check.emit(result)
 
 
 class MainWindow(QMainWindow):
@@ -114,6 +129,7 @@ class MainWindow(QMainWindow):
             status="none"
         )
         self._loaded_project: OCTProjectData | None = None
+        self._update_worker: UpdateCheckWorker | None = None
 
         self.setWindowTitle(f"{APP_NAME} v{__version__} — OCT & HEYEX Retinal Thickness Analyzer")
         self.resize(1400, 890)
@@ -329,6 +345,12 @@ class MainWindow(QMainWindow):
 
         # Help Menu
         help_menu = menubar.addMenu("&Help")
+        self.act_check_updates = QAction("Check for Updates...", self)
+        self.act_check_updates.setToolTip("Check GitHub Releases for a newer version of OCToPy")
+        self.act_check_updates.triggered.connect(self.check_for_updates_async)
+        help_menu.addAction(self.act_check_updates)
+        help_menu.addSeparator()
+
         act_about = QAction(f"About {APP_NAME}...", self)
         act_about.setIconText("About")
         act_about.triggered.connect(self.open_about_dialog)
@@ -1363,13 +1385,45 @@ class MainWindow(QMainWindow):
             self._recompute_analysis(reset_slice=False)
 
     def open_about_dialog(self) -> None:
-        dlg = AboutDialog(theme=self._theme, parent=self)
+        dlg = AboutDialog(
+            theme=self._theme,
+            on_check_updates=self.check_for_updates_async,
+            parent=self,
+        )
+        dlg.exec()
+
+    def check_for_updates_async(self) -> None:
+        """Query GitHub Releases in a background thread and show UpdateDialog."""
+        if self._update_worker is not None and self._update_worker.isRunning():
+            self.show_status("Already checking GitHub for updates...")
+            return
+        self.act_check_updates.setEnabled(False)
+        self.show_status("Checking GitHub for OCToPy updates...")
+        self._update_worker = UpdateCheckWorker(current_version=__version__, parent=self)
+        self._update_worker.finished_check.connect(self._on_update_check_finished)
+        self._update_worker.start()
+
+    def _on_update_check_finished(self, result: UpdateCheckResult) -> None:
+        self.act_check_updates.setEnabled(True)
+        if self._update_worker is not None:
+            self._update_worker.wait(1000)
+            self._update_worker = None
+        if not result.ok:
+            self.show_status("Could not check GitHub for updates.")
+        elif result.update_available:
+            self.show_status(f"Update available: OCToPy v{result.latest_version}")
+        else:
+            self.show_status(f"OCToPy v{result.current_version} is up to date.")
+        dlg = UpdateDialog(result=result, theme=self._theme, parent=self)
         dlg.exec()
 
     def closeEvent(self, event) -> None:  # noqa: N802
         if not self._confirm_discard_unsaved_edits():
             event.ignore()
             return
+        if self._update_worker is not None and self._update_worker.isRunning():
+            self._update_worker.quit()
+            self._update_worker.wait(2000)
         self.sidebar.shutdown_workers()
         self.batch_tab.shutdown_worker()
         super().closeEvent(event)
