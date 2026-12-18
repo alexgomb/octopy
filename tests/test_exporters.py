@@ -26,7 +26,7 @@ from octopy.core.models import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-TEST_E2E_PATH = REPO_ROOT / "Test_file.e2e"
+TEST_E2E_PATH = REPO_ROOT / "sample_data" / "C_T001.E2E"
 
 
 def _sample_series_and_analysis():
@@ -148,11 +148,11 @@ def test_image_and_batch_exports(tmp_path: Path) -> None:
     assert (tmp_path / "imgs" / "sample.tiff").is_file()
     assert (tmp_path / "imgs" / "sample_fundus.png").is_file()
 
-    # Batch export on a directory with Test_file.e2e
+    # Batch export on a directory with sample C_T001.E2E
     batch_in = tmp_path / "batch_in"
     batch_out = tmp_path / "batch_out"
     batch_in.mkdir()
-    shutil.copy2(TEST_E2E_PATH, batch_in / "Test_file.e2e")
+    shutil.copy2(TEST_E2E_PATH, batch_in / "C_T001.E2E")
 
     logs: list[str] = []
     analyses = process_batch(

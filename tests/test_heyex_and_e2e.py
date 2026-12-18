@@ -19,21 +19,28 @@ from octopy.core.heyex_binary import (
 from octopy.core.nas_index import NASIndexCache, scan_patients_directory
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-TEST_E2E_PATH = REPO_ROOT / "Test_file.e2e"
+SAMPLE_DATA_DIR = REPO_ROOT / "sample_data"
+SAMPLE_E2E_FILES = [
+    SAMPLE_DATA_DIR / "C_T001.E2E",
+    SAMPLE_DATA_DIR / "C_T002.E2E",
+    SAMPLE_DATA_DIR / "C_T004.E2E",
+]
 
 
 def test_load_bundled_test_e2e() -> None:
-    assert TEST_E2E_PATH.is_file(), "Bundled Test_file.e2e should exist at repo root"
-    volumes = load_e2e_file(TEST_E2E_PATH)
-    assert len(volumes) == 1
-    vol = volumes[0]
-    assert vol.num_slices == 37
-    assert vol.summary.width == 384
-    assert vol.summary.height == 496
-    assert 3.8 <= vol.scaley_um <= 3.95
-    assert vol.summary.has_contours is False
-    assert vol.summary.status_badge == "Unsegmented"
-    assert vol.fundus_image is not None
+    for sample_path in SAMPLE_E2E_FILES:
+        assert sample_path.is_file(), f"Bundled sample {sample_path.name} should exist in sample_data/"
+        volumes = load_e2e_file(sample_path)
+        assert len(volumes) == 1
+        vol = volumes[0]
+        assert vol.num_slices == 7
+        assert vol.summary.width == 1536
+        assert vol.summary.height == 496
+        assert 3.8 <= vol.scaley_um <= 3.95
+        assert vol.summary.has_contours is True
+        assert vol.summary.status_badge == "Segmented"
+        assert vol.fundus_image is not None
+        assert len(vol.bscan_positions) == 7
 
 
 def test_canonical_filename_filters_reject_backups() -> None:

@@ -2,9 +2,9 @@ cff-version: 1.2.0
 title: "OCToPy: Heidelberg Spectralis OCT & HEYEX Retinal Thickness Analyzer"
 message: "If you use OCToPy in your research, please cite it using the metadata from this file."
 type: software
-version: "3.1.1"
+version: "3.1.2"
 doi: "10.5281/zenodo.24720439"
-date-released: "2026-12-15"
+date-released: "2026-12-18"
 license: MIT
 repository-code: "https://github.com/alexgomb/octopy"
 url: "https://github.com/alexgomb/octopy"

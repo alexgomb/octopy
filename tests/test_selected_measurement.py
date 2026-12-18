@@ -37,7 +37,7 @@ from octopy.core.project_io import (
 from octopy.core.safety import ReadOnlySafetyError
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-TEST_E2E_PATH = REPO_ROOT / "Test_file.e2e"
+TEST_E2E_PATH = REPO_ROOT / "sample_data" / "C_T001.E2E"
 
 
 def _synthetic_heterogeneous_series() -> OCTSeriesData:

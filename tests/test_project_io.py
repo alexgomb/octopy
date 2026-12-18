@@ -24,7 +24,7 @@ from octopy.core.project_io import (
 from octopy.core.safety import ReadOnlySafetyError
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-TEST_E2E_PATH = REPO_ROOT / "Test_file.e2e"
+TEST_E2E_PATH = REPO_ROOT / "sample_data" / "C_T001.E2E"
 
 
 def test_project_json_round_trip_and_readonly_source_invariance(tmp_path: Path) -> None:

@@ -165,7 +165,7 @@ def test_v31_selected_measurement_ui_workflow_and_live_reconstruction(qtbot, tmp
     src_dir.mkdir()
     proj_dir.mkdir()
     e2e_path = src_dir / "sample_mouse.e2e"
-    shutil.copy2(repo_root / "Test_file.e2e", e2e_path)
+    shutil.copy2(repo_root / "sample_data" / "C_T001.E2E", e2e_path)
 
     cache = NASIndexCache(tmp_path / "cache.sqlite3")
     settings = QSettings(str(tmp_path / "prefs.ini"), QSettings.Format.IniFormat)

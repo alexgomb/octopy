@@ -21,7 +21,7 @@
 **Heidelberg Spectralis OCT & HEYEX NAS retinal thickness analyzer and batch exporter — built for cross-platform preclinical and clinical vision-science workflows.**
 
 <p>
-  <a href="https://github.com/alexgomb/octopy/releases"><img src="https://img.shields.io/badge/Version-v3.1.1-0F766E?style=for-the-badge" alt="Version v3.1.1" /></a>
+  <a href="https://github.com/alexgomb/octopy/releases"><img src="https://img.shields.io/badge/Version-v3.1.2-0F766E?style=for-the-badge" alt="Version v3.1.2" /></a>
   <a href="https://doi.org/10.5281/zenodo.24720439"><img src="https://img.shields.io/badge/DOI-10.5281%2Fzenodo.24720439-1D4ED8?style=for-the-badge&logo=zenodo&logoColor=white" alt="Zenodo DOI 10.5281/zenodo.24720439" /></a>
   <a href="https://github.com/alexgomb/octopy/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-Linux%20%7C%20Windows%20%7C%20macOS-2563EB?style=for-the-badge&logo=githubactions&logoColor=white" alt="CI Workflows" /></a>
   <a href="https://github.com/alexgomb/octopy/actions/workflows/release-windows.yml"><img src="https://img.shields.io/badge/Windows-.exe%20Build-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows Executables" /></a>
@@ -244,9 +244,11 @@ octopy
 # Or directly via Python
 python app.py
 
-# Optionally pass an .e2e file or HEYEX patients/ directory on startup
-python app.py Test_file.e2e
+# Optionally pass an anonymized sample .e2e file or HEYEX patients/ directory on startup
+python app.py sample_data/C_T001.E2E
 ```
+
+*(Three anonymized, pre-segmented Spectralis `.E2E` sample volumes with Fundus SLO and scan-line geometry are bundled in [`sample_data/`](sample_data/) for immediate interactive and batch testing.)*
 
 ### 3. Connecting to a HEYEX NAS `patients/` Folder (Read-Only)
 
@@ -314,6 +316,12 @@ QT_QPA_PLATFORM=offscreen pytest -v
 ---
 
 ## Changelog
+
+### [3.1.2] — 2026-12-18
+
+#### Changed
+- **Anonymized Segmented Sample Dataset (`sample_data/`):** Replaced legacy unsegmented `Test_file.e2e` with three fully anonymized, pre-segmented Heidelberg Spectralis `.E2E` volumes (`sample_data/C_T001.E2E`, `C_T002.E2E`, `C_T004.E2E`, `7` B-scans × `1536×496`, with ILM/BM contours and Fundus SLO scan-line geometry) archived on both GitHub and Zenodo for reproducible interactive and batch testing.
+- **Documentation & GitHub Presentation:** Added interactive hero demo GIF (`docs/demo.gif`), evergreen direct Windows/macOS download buttons, refreshed v3.1 screenshot (`docs/screenshot_light.png`), and a `1280×640` Social Preview card (`docs/social_preview.png`).
 
 ### [3.1.1] — 2026-12-15
 
