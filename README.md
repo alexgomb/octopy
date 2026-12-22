@@ -21,7 +21,7 @@
 **Heidelberg Spectralis OCT & HEYEX NAS retinal thickness analyzer and batch exporter — built for cross-platform preclinical and clinical vision-science workflows.**
 
 <p>
-  <a href="https://github.com/alexgomb/octopy/releases"><img src="https://img.shields.io/badge/Version-v3.1.2-0F766E?style=for-the-badge" alt="Version v3.1.2" /></a>
+  <a href="https://github.com/alexgomb/octopy/releases"><img src="https://img.shields.io/badge/Version-v3.1.3-0F766E?style=for-the-badge" alt="Version v3.1.3" /></a>
   <a href="https://doi.org/10.5281/zenodo.24720439"><img src="https://img.shields.io/badge/DOI-10.5281%2Fzenodo.24720439-1D4ED8?style=for-the-badge&logo=zenodo&logoColor=white" alt="Zenodo DOI 10.5281/zenodo.24720439" /></a>
   <a href="https://github.com/alexgomb/octopy/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-Linux%20%7C%20Windows%20%7C%20macOS-2563EB?style=for-the-badge&logo=githubactions&logoColor=white" alt="CI Workflows" /></a>
   <a href="https://github.com/alexgomb/octopy/actions/workflows/release-windows.yml"><img src="https://img.shields.io/badge/Windows-.exe%20Build-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows Executables" /></a>
@@ -316,6 +316,11 @@ QT_QPA_PLATFORM=offscreen pytest -v
 ---
 
 ## Changelog
+
+### [3.1.3] — 2026-12-22
+
+#### Fixed
+- **Exported Single B-Scans & Sparse Subsets with Non-Zero HEYEX `slice_id` (`.e2e` / `.sdb`):** Fixed a contour and SLO scan-line alignment bug when Heidelberg HEYEX exports an individual B-scan (or sparse subset) from a multi-slice series while preserving its original `slice_id` (e.g. slice `#2` or `#3` stored at `slice_idx = 1` or `2` with `num_slices = 1`). Previously, [`_extract_contours_from_oct_volume`](src/octopy/core/e2e_reader.py) and [`build_contour_set_from_dict`](src/octopy/core/heyex_binary.py) indexed only `0..num_slices-1`, falsely marking valid segmented B-scans as `Unsegmented` and dropping their Fundus (SLO) scan-line overlay. Added [`resolve_slice_indices`](src/octopy/core/heyex_binary.py) to align both ILM/BM contours and SLO B-scan positions via sorted present HEYEX slice keys without collapsing partially segmented full volumes, backed by unit tests in `tests/test_heyex_and_e2e.py`.
 
 ### [3.1.2] — 2026-12-18
 
