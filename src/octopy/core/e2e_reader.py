@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 from oct_converter.readers import E2E
 
-from octopy.core.heyex_binary import parse_edb
+from octopy.core.heyex_binary import parse_edb, resolve_slice_indices
 from octopy.core.models import (
     DEFAULT_SCALEX_MM,
     DEFAULT_SCALEY_MM,
@@ -20,11 +20,26 @@ from octopy.core.models import (
 )
 
 
-def _extract_contours_from_oct_volume(vol, num_slices: int) -> tuple[ContourSet, list[int]]:
-    """Normalize oct-converter `vol.contours` dictionary into a `ContourSet`."""
+def _extract_contours_from_oct_volume(
+    vol,
+    num_slices: int,
+    slice_indices: list[int] | None = None,
+) -> tuple[ContourSet, list[int]]:
+    """Normalize oct-converter `vol.contours` dictionary into a `ContourSet`.
+
+    When *slice_indices* is supplied (mapping dense position ``0..num_slices-1`` to the
+    original HEYEX ``slice_id // 2``), exported single B-scans or sparse subsets that retain
+    a non-zero HEYEX slice index are aligned cleanly with ``vol.volume``.
+    """
     raw = getattr(vol, "contours", None)
     if not raw or not isinstance(raw, dict) or num_slices <= 0:
         return ContourSet(ilm=[None] * num_slices, bm=[None] * num_slices, source="none"), []
+
+    indices = (
+        slice_indices
+        if slice_indices is not None and len(slice_indices) == num_slices
+        else list(range(num_slices))
+    )
 
     ilm: list[np.ndarray | None] = [None] * num_slices
     bm: list[np.ndarray | None] = [None] * num_slices
@@ -36,13 +51,14 @@ def _extract_contours_from_oct_volume(vol, num_slices: int) -> tuple[ContourSet,
             continue
         norm_list: list[np.ndarray | None] = [None] * num_slices
         any_valid = False
-        for i in range(min(num_slices, len(arr_list))):
-            item = arr_list[i]
-            if item is not None:
-                arr = np.asarray(item, dtype=np.float32).copy()
-                norm_list[i] = arr
-                if np.any(~np.isnan(arr)):
-                    any_valid = True
+        for dense_idx, orig_idx in enumerate(indices):
+            if 0 <= orig_idx < len(arr_list):
+                item = arr_list[orig_idx]
+                if item is not None:
+                    arr = np.asarray(item, dtype=np.float32).copy()
+                    norm_list[dense_idx] = arr
+                    if np.any(~np.isnan(arr)):
+                        any_valid = True
         cid_str = key.replace("contour", "")
         cid = int(cid_str) if cid_str.isdigit() else -1
         if any_valid and cid >= 0:
@@ -152,7 +168,13 @@ def load_e2e_file(filepath: str | Path) -> list[OCTSeriesData]:
             pixel_spacing = [DEFAULT_SCALEX_MM, DEFAULT_SCALEY_MM, DEFAULT_SLICE_THICKNESS_MM]
         scaley_mm = float(pixel_spacing[1])
 
-        contours, contour_ids = _extract_contours_from_oct_volume(vol, num_slices)
+        bmeta_map = edb_like.bscan_meta.get(vkey, {})
+        edb_contour_map = edb_like.contours.get(vkey, {})
+        slice_indices = resolve_slice_indices(num_slices, bmeta_map, edb_contour_map)
+
+        contours, contour_ids = _extract_contours_from_oct_volume(
+            vol, num_slices, slice_indices=slice_indices
+        )
         # Prefer chronologically resolved laterality (chunk 5 -> chunk 3 -> chunk 11) over oct-converter's chunk 11
         laterality = (
             edb_like.laterality.get(vkey, "")
@@ -174,9 +196,9 @@ def load_e2e_file(filepath: str | Path) -> list[OCTSeriesData]:
             if getattr(f_obj, "pixel_spacing", None):
                 fundus_spacing = [float(x) for x in f_obj.pixel_spacing]
 
-        bmeta_map = edb_like.bscan_meta.get(vkey, {})
         positions: list[tuple[float, float, float, float] | None] = [
-            bmeta_map[s_idx].pos if s_idx in bmeta_map else None for s_idx in range(num_slices)
+            bmeta_map[orig_idx].pos if orig_idx in bmeta_map else None
+            for orig_idx in slice_indices
         ]
 
         summary = SeriesSummary(

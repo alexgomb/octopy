@@ -242,3 +242,61 @@ def test_scan_patients_date_filter_and_zero_subdir_cache_hits(tmp_path: Path, mo
         cols = {row[1] for row in conn.execute("PRAGMA table_info(pat_index)").fetchall()}
     assert "pat_mtime_ns" in cols
 
+
+def test_shifted_single_bscan_slice_id_restores_contours_and_positions() -> None:
+    """Exported single B-scans retaining non-zero HEYEX slice_id (e.g. 1 or 2) must stay segmented."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from octopy.core.e2e_reader import _extract_contours_from_oct_volume
+    from octopy.core.heyex_binary import (
+        BScanMetaRecord,
+        build_contour_set_from_dict,
+        resolve_slice_indices,
+    )
+
+    ilm = np.full(768, 120.0, dtype=np.float32)
+    bm = np.full(768, 170.0, dtype=np.float32)
+    bmeta = {2: BScanMetaRecord(img_size_x=768, img_size_y=496, scaley_mm=0.0038717, pos=(1.0, 2.0, 3.0, 4.0))}
+    contour_map = {0: {2: ilm}, 1: {2: bm}}
+
+    # 1) Single exported slice originally at slice_idx=2
+    indices = resolve_slice_indices(1, bmeta, contour_map)
+    assert indices == [2]
+
+    # oct-converter pads preceding slots with None: [None, None, array]
+    fake_vol = SimpleNamespace(contours={"contour0": [None, None, ilm], "contour1": [None, None, bm]})
+    cset_e2e, cids = _extract_contours_from_oct_volume(fake_vol, num_slices=1, slice_indices=indices)
+    assert cset_e2e.has_valid_retinal_bounds() is True
+    assert cset_e2e.source == "heyex"
+    assert cids == [0, 1]
+    assert np.allclose(cset_e2e.ilm[0], ilm)
+    assert np.allclose(cset_e2e.bm[0], bm)
+
+    # build_contour_set_from_dict also maps original index 2 -> dense index 0
+    cset_edb = build_contour_set_from_dict(contour_map, num_slices=1, slice_indices=indices)
+    assert cset_edb.has_valid_retinal_bounds() is True
+    assert np.allclose(cset_edb.ilm[0], ilm)
+    assert np.allclose(cset_edb.bm[0], bm)
+
+    # 2) Sparse multi-slice subset [1, 3] with num_slices=2
+    sparse_bmeta = {
+        1: BScanMetaRecord(img_size_x=768, img_size_y=496, scaley_mm=0.0038717, pos=(0.0, 1.0, 2.0, 1.0)),
+        3: BScanMetaRecord(img_size_x=768, img_size_y=496, scaley_mm=0.0038717, pos=(0.0, 3.0, 2.0, 3.0)),
+    }
+    assert resolve_slice_indices(2, sparse_bmeta) == [1, 3]
+
+    # 3) Partially segmented 5-slice volume must NOT collapse slice 2 onto index 0
+    full_bmeta = {
+        i: BScanMetaRecord(img_size_x=768, img_size_y=496, scaley_mm=0.0038717)
+        for i in range(5)
+    }
+    assert resolve_slice_indices(5, full_bmeta, contour_map) == [0, 1, 2, 3, 4]
+    assert resolve_slice_indices(5, None, contour_map) == [0, 1, 2, 3, 4]
+    cset_partial = build_contour_set_from_dict(contour_map, num_slices=5)
+    assert cset_partial.ilm[0] is None
+    assert cset_partial.ilm[2] is not None
+    assert np.allclose(cset_partial.ilm[2], ilm)
+
+

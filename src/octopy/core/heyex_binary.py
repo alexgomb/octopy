@@ -454,13 +454,54 @@ def read_sdb_quick_info(sdb_path: Path) -> SDBQuickInfo:
     return info
 
 
+def resolve_slice_indices(
+    num_slices: int,
+    bmeta_map: dict[int, BScanMetaRecord] | None = None,
+    contour_map: dict[int, dict[int, np.ndarray]] | None = None,
+) -> list[int]:
+    """Map dense loaded slice positions [0..num_slices-1] to original HEYEX slice indices.
+
+    Standard full volumes use contiguous indices ``0..num_slices-1``. When HEYEX exports a
+    single B-scan (or sparse subset) from a multi-slice series, the file retains its original
+    ``slice_id // 2`` (e.g. ``1`` or ``2``) while ``oct-converter`` loads ``vol.volume``
+    densely as ``[0..num_slices-1]``. Aligning via the sorted present slice keys restores
+    both ILM/BM contours and SLO scan-line overlays without altering contiguous volumes.
+    """
+    if num_slices <= 0:
+        return []
+    if bmeta_map:
+        bkeys = sorted(k for k in bmeta_map if k >= 0)
+        if len(bkeys) == num_slices:
+            return bkeys
+    if contour_map:
+        ckeys = sorted(
+            {
+                k
+                for sdict in contour_map.values()
+                for k, arr in sdict.items()
+                if k >= 0 and arr is not None and np.any(~np.isnan(arr))
+            }
+        )
+        if len(ckeys) == num_slices:
+            return ckeys
+    return list(range(num_slices))
+
+
 def build_contour_set_from_dict(
     contour_map: dict[int, dict[int, np.ndarray]] | None,
     num_slices: int,
+    slice_indices: list[int] | None = None,
 ) -> ContourSet:
     """Convert `{contour_id: {slice_idx: array}}` into a normalized `ContourSet`."""
     if not contour_map or num_slices <= 0:
         return ContourSet(ilm=[None] * num_slices, bm=[None] * num_slices, source="none")
+
+    indices = (
+        slice_indices
+        if slice_indices is not None and len(slice_indices) == num_slices
+        else resolve_slice_indices(num_slices, contour_map=contour_map)
+    )
+    orig_to_dense = {orig: dense for dense, orig in enumerate(indices)}
 
     ilm: list[np.ndarray | None] = [None] * num_slices
     bm: list[np.ndarray | None] = [None] * num_slices
@@ -470,8 +511,9 @@ def build_contour_set_from_dict(
         arr_list: list[np.ndarray | None] = [None] * num_slices
         any_valid = False
         for s_idx, arr in slice_dict.items():
-            if 0 <= s_idx < num_slices and arr is not None:
-                arr_list[s_idx] = arr.astype(np.float32, copy=True)
+            dense_idx = orig_to_dense.get(s_idx)
+            if dense_idx is not None and arr is not None:
+                arr_list[dense_idx] = arr.astype(np.float32, copy=True)
                 if np.any(~np.isnan(arr)):
                     any_valid = True
         if cid == 0:
@@ -530,6 +572,8 @@ def load_sdb_series(
     bmeta_map = edb_data.bscan_meta.get(vkey, {}) if edb_data else {}
     contour_map = edb_data.contours.get(vkey, {}) if edb_data else {}
     laterality = (edb_data.laterality.get(vkey, "") if edb_data else "") or (vol.laterality or "")
+    slice_indices = resolve_slice_indices(num_slices, bmeta_map, contour_map)
+    orig_to_dense = {orig: dense for dense, orig in enumerate(slice_indices)}
 
     scaley_mm = DEFAULT_SCALEY_MM
     acq_date = vol.acquisition_date
@@ -539,8 +583,9 @@ def load_sdb_series(
             scaley_mm = rec.scaley_mm
         if acq_date is None and rec.acquisition_date is not None:
             acq_date = rec.acquisition_date
-        if 0 <= s_idx < num_slices:
-            positions[s_idx] = rec.pos
+        dense_idx = orig_to_dense.get(s_idx)
+        if dense_idx is not None:
+            positions[dense_idx] = rec.pos
 
     pixel_spacing = (
         list(vol.pixel_spacing)
@@ -549,7 +594,7 @@ def load_sdb_series(
     )
     pixel_spacing[1] = scaley_mm
 
-    contours = build_contour_set_from_dict(contour_map, num_slices)
+    contours = build_contour_set_from_dict(contour_map, num_slices, slice_indices=slice_indices)
     contour_ids = sorted(
         cid
         for cid, sdict in contour_map.items()
